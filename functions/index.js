@@ -32,3 +32,6 @@ exports.OBBoards = require("./OBBoards/ob-boards.js");
 
 /* Symbols */
 exports.symbols = require("./Symbols/symbols.js");
+
+/* AAC Agent */
+exports.AACAgent = require("./Agents/AACAgent");
