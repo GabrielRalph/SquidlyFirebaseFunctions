@@ -133,9 +133,13 @@ async function search(vector, symbol_sets, uid, use_variants = false) {
     }
 
     
+    const symbol_ids = Object.keys(sv_distances);
+    if (symbol_ids.length === 0) {
+        return [];
+    }
+
     let symbols = await fstore.getAll(
-        ...Object.keys(sv_distances)
-            .map(symbol_id => SYM_COLLECTION.doc(symbol_id))
+        ...symbol_ids.map(symbol_id => SYM_COLLECTION.doc(symbol_id))
     );
 
     symbols = symbols.map(doc => {

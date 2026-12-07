@@ -15,7 +15,46 @@ import {
 	requireAuthUid,
 	resolveThreadId,
 } from "./main.js";
-import { convertOpenBoard } from "./utils/openboard-converter.js";
+import {
+	convertOpenBoard,
+	DEFAULT_SYMBOL_SETS,
+} from "./utils/openboard-converter.js";
+
+function createFakeSearchSymbols() {
+	return async (keyword) => [
+		{
+			url: `https://storage.example/${encodeURIComponent(keyword)}.png`,
+			width: 512,
+			height: 512,
+			format: "png",
+			licence: null,
+		},
+	];
+}
+
+function assertEveryButtonHasIconUrl(outputBoard) {
+	assert.ok(outputBoard, "expected outputBoard");
+	assert.ok(
+		Array.isArray(outputBoard.buttons) && outputBoard.buttons.length > 0,
+		"expected non-empty buttons array",
+	);
+	assert.ok(Array.isArray(outputBoard.images), "expected images array");
+	const imagesById = new Map(outputBoard.images.map((img) => [img.id, img]));
+	for (const button of outputBoard.buttons) {
+		assert.ok(
+			typeof button.image_id === "string" && button.image_id.length > 0,
+			`button "${button.label}" is missing image_id`,
+		);
+		const img = imagesById.get(button.image_id);
+		assert.ok(img, `button "${button.label}" references missing image "${button.image_id}"`);
+		assert.ok(
+			typeof img.url === "string" &&
+				img.url.trim().length > 0 &&
+				!img.url.startsWith("/images/"),
+			`button "${button.label}" is missing a resolved icon url (got ${JSON.stringify(img.url)})`,
+		);
+	}
+}
 
 function assertValidFirestoreValue(value, path = "root") {
 	if (value === undefined) {
@@ -330,6 +369,7 @@ describe("Task 2: createInvokeAgent", () => {
 			runAgent,
 			agent: {},
 			convertBoard: convertOpenBoard,
+			searchSymbols: createFakeSearchSymbols(),
 			now: () => (tick += 100),
 			logError: () => {},
 		});
@@ -352,6 +392,7 @@ describe("Task 2: createInvokeAgent", () => {
 		assert.equal(turn2.outputBoard.format, "open-board-0.1");
 		assert.equal(turn2.outputBoard.grid.order.length, 1);
 		assert.equal(turn2.outputBoard.grid.order[0].length, 2);
+		assertEveryButtonHasIconUrl(turn2.outputBoard);
 
 		// Turn 2 received intact nulls in context and empty array in reasoning.content
 		assert.deepEqual(seenContexts[1], {
@@ -533,6 +574,58 @@ describe("Task 2: createInvokeAgent", () => {
 		assert.equal(stored.messages[0].content, "turn-1");
 		assert.equal(stored.messages[11].content, "Reply turn-6");
 	});
+
+	it("releases lock and preserves saved state when symbol search finds no icon for a button", async () => {
+		const firestore = createFakeFirestore();
+		const logged = [];
+		const threadRef = getThreadRef(firestore, "u1", "default");
+		await threadRef.set({
+			context: {
+				requirements: { topic: "Saved", rows: null, columns: null },
+				board: null,
+			},
+			historyJson: JSON.stringify([{ role: "user", content: "old" }]),
+			messages: [{ role: "user", content: "old", createdAt: 1 }],
+			outputBoardJson: null,
+			updatedAt: 1,
+		});
+
+		const runAgent = async (_agent, messages, { context }) => {
+			Object.assign(context, {
+				requirements: { topic: "Food", rows: 1, columns: 2 },
+				board: sampleDraftBoard(),
+			});
+			return {
+				finalOutput: "Created your board.",
+				newItems: [makeExecutedToolItem()],
+				runContext: { context },
+				history: [...messages],
+			};
+		};
+
+		const invokeAgent = createInvokeAgent({
+			firestore,
+			runAgent,
+			agent: {},
+			convertBoard: convertOpenBoard,
+			searchSymbols: async () => [],
+			now: () => 5000,
+			logError: (...args) => logged.push(args),
+		});
+
+		await assert.rejects(
+			() => invokeAgent({ auth: { uid: "u1" }, data: { message: "1x2" } }),
+			(err) => err instanceof HttpsError && err.code === "internal",
+		);
+
+		assert.equal(logged.length, 1);
+		assert.match(logged[0][1]?.message ?? "", /No icon found/);
+		const stored = firestore._store.get(threadRef.path);
+		assert.equal(stored.lock, null);
+		assert.equal(stored.context.requirements.topic, "Saved");
+		assert.equal(stored.outputBoardJson, null);
+		assert.equal(stored.messages.length, 1);
+	});
 });
 
 describe("Task 3: createGetThread", () => {
@@ -591,6 +684,7 @@ describe("Task 3: createGetThread", () => {
 			runAgent,
 			agent: {},
 			convertBoard: convertOpenBoard,
+			searchSymbols: createFakeSearchSymbols(),
 			now: () => (currentNow += 50),
 			logError: () => {},
 		});
@@ -615,6 +709,7 @@ describe("Task 3: createGetThread", () => {
 			columns: 2,
 		});
 		assert.deepEqual(read1.outputBoard, invoked.outputBoard);
+		assertEveryButtonHasIconUrl(read1.outputBoard);
 		// Board and button IDs stay identical across repeated reads
 		assert.deepEqual(read2.outputBoard, read1.outputBoard);
 		assert.equal(read1.messages.length, 2);
@@ -782,5 +877,135 @@ describe("Final review fixes: atomic owner-checked commit and lock-acquire error
 		);
 		assert.equal(txAttempts, 1);
 		assert.equal(logged.length, 1);
+	});
+});
+
+describe("Symbol search: convertOpenBoard", () => {
+	const makeDraft = (buttons) => ({
+		name: "Food",
+		description_html: null,
+		locale: "en",
+		grid: { rows: 1, columns: buttons.length },
+		buttons: buttons.map(({ label, search_keyword }) => ({
+			label,
+			font_size: "medium",
+			image: { search_keyword },
+			actions: [`&${label}`],
+			action: null,
+			bold: false,
+			label_at_bottom: false,
+			italic: false,
+			background_color: null,
+			border_color: null,
+			text_color: null,
+			feature_color: null,
+			vocalization: null,
+			top: null,
+			left: null,
+		})),
+	});
+
+	it("exports the default symbol sets and resolves real icon URLs and metadata for every button", async () => {
+		assert.deepEqual(DEFAULT_SYMBOL_SETS, [
+			"ARASAAC",
+			"MULBERRY",
+			"JELLOW",
+			"PUBLIC",
+			"PRIVATE",
+		]);
+
+		const calls = [];
+		const searchSymbols = async (keyword, uid) => {
+			calls.push({ keyword, uid });
+			if (keyword === "glass of water") {
+				return [
+					{
+						url: "https://storage.example/water.png",
+						width: 512,
+						height: 512,
+						format: "png",
+						licence: { type: "cc-by" },
+					},
+				];
+			}
+			if (keyword === "red apple") {
+				return [
+					{
+						url: "https://storage.example/apple.svg",
+						width: 256,
+						height: 256,
+						format: "svg",
+						licence: null,
+					},
+				];
+			}
+			return [];
+		};
+
+		const board = await convertOpenBoard(
+			makeDraft([
+				{ label: "Water", search_keyword: "glass of water" },
+				{ label: "Apple", search_keyword: "red apple" },
+			]),
+			{ searchSymbols, uid: "user-42" },
+		);
+
+		assertEveryButtonHasIconUrl(board);
+		assert.deepEqual(calls, [
+			{ keyword: "glass of water", uid: "user-42" },
+			{ keyword: "red apple", uid: "user-42" },
+		]);
+		assert.equal(board.images[0].url, "https://storage.example/water.png");
+		assert.equal(board.images[0].width, 512);
+		assert.equal(board.images[0].height, 512);
+		assert.equal(board.images[0].content_type, "image/png");
+		assert.deepEqual(board.images[0].license, { type: "cc-by" });
+		assert.equal(board.images[0].search_keyword, "glass of water");
+
+		assert.equal(board.images[1].url, "https://storage.example/apple.svg");
+		assert.equal(board.images[1].content_type, "image/svg+xml");
+		assert.equal("license" in board.images[1], false);
+	});
+
+	it("skips results without valid url and deduplicates normalized keywords", async () => {
+		const calls = [];
+		const searchSymbols = async (keyword, uid) => {
+			calls.push({ keyword, uid });
+			return [
+				{ url: "   " },
+				{ url: "https://storage.example/water.webp", format: "webp" },
+			];
+		};
+
+		const board = await convertOpenBoard(
+			makeDraft([
+				{ label: "Water", search_keyword: "Glass of water" },
+				{ label: "Water", search_keyword: "  glass of water  " },
+			]),
+			{ searchSymbols, uid: "user-7" },
+		);
+
+		assertEveryButtonHasIconUrl(board);
+		assert.deepEqual(calls, [{ keyword: "Glass of water", uid: "user-7" }]);
+		assert.notEqual(board.buttons[0].image_id, board.buttons[1].image_id);
+		assert.equal(board.images[0].url, "https://storage.example/water.webp");
+		assert.equal(board.images[0].content_type, "image/webp");
+		assert.equal(board.images[1].url, "https://storage.example/water.webp");
+	});
+
+	it("rejects when no valid icon url is found or searchSymbols is missing", async () => {
+		const draft = makeDraft([
+			{ label: "Water", search_keyword: "glass of water" },
+		]);
+
+		await assert.rejects(
+			() => convertOpenBoard(draft, { searchSymbols: async () => [], uid: "u1" }),
+			/No icon found.*glass of water/i,
+		);
+		await assert.rejects(
+			() => convertOpenBoard(draft, { searchSymbols: async () => [{}], uid: "u1" }),
+			/No icon found.*glass of water/i,
+		);
+		await assert.rejects(() => convertOpenBoard(draft, { uid: "u1" }), TypeError);
 	});
 });

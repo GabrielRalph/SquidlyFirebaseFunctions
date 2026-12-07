@@ -132,6 +132,7 @@ export function createInvokeAgent({
 	runAgent,
 	agent,
 	convertBoard = convertOpenBoard,
+	searchSymbols,
 	leaseMs = DEFAULT_LEASE_MS,
 	now = Date.now,
 	logError = logErrorDefault,
@@ -184,7 +185,8 @@ export function createInvokeAgent({
 				throw new Error("No board submitted for complete requirements");
 			}
 
-			const outputBoard = board === null ? null : convertBoard(board);
+			const outputBoard =
+				board === null ? null : await convertBoard(board, { searchSymbols, uid });
 			const history = result.history;
 			const turnStarts = history.flatMap((item, index) =>
 				item.role === "user" ? [index] : [],
