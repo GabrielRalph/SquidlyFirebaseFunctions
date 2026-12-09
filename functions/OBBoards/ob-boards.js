@@ -86,7 +86,8 @@ module.exports = {
     steps: UPDATE_BOARD_VALIDATORS,
 
     update: onCall({
-        region: "australia-southeast1"
+        region: "australia-southeast1",
+        memory: "512MiB"
     }, async (res) => {
         let result = {errors: [], success: false};
         if (await validateData(res, UPDATE_BOARD_VALIDATORS, result.errors)) {

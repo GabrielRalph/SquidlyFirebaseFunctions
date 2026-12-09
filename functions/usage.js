@@ -24,11 +24,11 @@ const { refPath, usersRef } = require("./Shared/shared.js");
  * @typedef {Object} UsageStats
  * @property {number} month
  * @property {number} year
- * @property {TUsage} used
- * @property {TUsage} available
- * @property {TUsage} remaining
- * @property {boolean} exceeded
- * @property {string} message
+ * @property {TUsage} used      The usage so far
+ * @property {TUsage} available The total usage the user has per month
+ * @property {TUsage} remaining The usage left for the user
+ * @property {boolean} exceeded Whether usage is over the limit
+ * @property {string} message I nfo about usage status
  */
 
 /**
@@ -108,18 +108,27 @@ function subtractUsages(usage1, usage2, template) {
 }
 
 class Usage {
+    /** @type {?Promise<void>} */
+    #initialiserPromise = null;
+
     /** Get the tier information and usage limits.
      * @return {Promise<void>}
      */
     async initialise() {
-        let snapshots = await Promise.all([
-            refPath("licences-settings", ["tier-usage"]).get(),
-            refPath("licences-settings", ["usage-template"]).get()
-        ]);
-        [this.tierUsage, this.usageTemplate] = snapshots.map(snapshot => snapshot.val() || {});
-        for (let tier in this.tierUsage) {
-            this.tierUsage[tier] = parseUserUsage(this.tierUsage[tier], this.usageTemplate);
+        if (!this.#initialiserPromise) {
+            this.#initialiserPromise = (async () => {
+                let snapshots = await Promise.all([
+                    refPath("licences-settings", ["tier-usage"]).get(),
+                    refPath("licences-settings", ["usage-template"]).get()
+                ]);
+                [this.tierUsage, this.usageTemplate] = snapshots.map(snapshot => snapshot.val() || {});
+                for (let tier in this.tierUsage) {
+                    this.tierUsage[tier] = parseUserUsage(this.tierUsage[tier], this.usageTemplate);
+                }
+            })();
         }
+
+        await this.#initialiserPromise;
     }
 
     parseUserUsage(usage) {

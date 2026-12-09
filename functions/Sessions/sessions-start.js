@@ -57,9 +57,6 @@ async function startSession(data, auth) {
                 active:true,
                 iceServers,
                 startTime: now,
-                updates: {
-                    host: now,
-                }
             }),
             usersRef(auth.uid, "active-session").set(data.sid), 
             

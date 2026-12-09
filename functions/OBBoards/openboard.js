@@ -160,10 +160,7 @@ class OpenBoardObject extends DataClass {
  * property on the OB button object.
  */
 class OBLoadBoard extends DataClass {
-    /**
-     * The unique identifier for the board.
-     * @type {string}
-     */
+    /** @type {?string} */
     id = null;
 
     /** @type {?string} */
@@ -176,20 +173,32 @@ class OBLoadBoard extends DataClass {
     url = null;         
     
     /** @type {?string} */
-    path = null;        
+    path = null;    
+    
+    getDataURL() {
+        if (this.data_url) {
+            return this.data_url;
+        } else if (this.id) {
+            return this.id;
+        } else {
+            return null;
+        }
+    }
 }
-
 
 
 class OBSymbol extends DataClass {
     /** @type {string} */
-    set;                
+    set = null;                
     
     /** @type {string} */
-    name;  
+    name = null;  
+
+    /** @type {string} */
+    filename = null; 
     
     get path() {
-        return `${this.set}/${this.name}`;
+        return `${this.set}/${this.filename}`;
     }
 }
 
@@ -241,6 +250,13 @@ class OBImage extends OpenBoardObject {
      * @type {?string}
      */
     name = null;
+
+
+    /**
+     * The name of the image, which can be used for display or reference.
+     * @type {?string}
+     */
+    data = null;
     
 
     get resolvedURL() {
@@ -248,6 +264,8 @@ class OBImage extends OpenBoardObject {
             return this.path;
         } else if (this.url) {
             return this.url
+        } else if (this.data) {
+            return this.data;
         } else if (this.symbol) {
             const safe = this.symbol.path.split("/").map(encodeURIComponent).join("/");
             return "../IconSets/" + safe;
@@ -258,7 +276,6 @@ class OBImage extends OpenBoardObject {
 
 /**
  * This class represents an action associated with a button.
- * 
  */
 class OBAction {
     constructor(value) {
@@ -269,8 +286,10 @@ class OBAction {
                 if (this.mode === "action") {
                     this.mode = value.slice(1);
                     this.value = null;
+                } else if (value.length > 1) {
+                        this.value = value.slice(1);
                 } else {
-                    this.value = value.slice(1);
+                    this.value = null;
                 }
             } else {
                 this.mode = "unknown";
@@ -278,10 +297,10 @@ class OBAction {
             }
         } else if (value instanceof OBAction) {
             this.mode = value.mode;
-            this.value = value.value;
+            this.value = value.value ?? null;
         } else if (typeof value === "object" && value !== null) {
             this.mode = value.mode;
-            this.value = value.value;
+            this.value = value.value ?? null;
         } 
     }
 
@@ -330,7 +349,8 @@ class OBButton extends OpenBoardObject {
     /** 
      * The text label to display on the button.
      * @type {?string} */
-    label = null;               
+    label = null;    
+    static label_parser(value) { return value ? String(value).trim() : null; }           
     
     /** 
      * The ID of an image to display on the button.
@@ -345,7 +365,7 @@ class OBButton extends OpenBoardObject {
     
     /** 
      * The actions to perform when the button is pressed.
-     * @type {OBAction[]} */
+     * @type {?OBAction[]} */
     actions = null;   
     static actions_parser(value) { 
         let actions = (value ? (Array.isArray(value) ? value : [value]) : []).map(v => new OBAction(v)); 
@@ -356,6 +376,11 @@ class OBButton extends OpenBoardObject {
     }  
     
 
+    /**
+     * The action to perform when the button is pressed,
+     * which can be a string or an OBAction object.
+     * @type {?OBAction}
+     */
     action = null;
     static action_parser(value) { return value ? new OBAction(value) : null; }  
 
@@ -370,7 +395,7 @@ class OBButton extends OpenBoardObject {
     /**
      * A boolean indicating whether the label should 
      * be displayed at the bottom of the image.
-     * @type {boolean}
+     * @type {boolean | "left" | "right"}
      */
     label_at_bottom = false;
 
@@ -399,7 +424,6 @@ class OBButton extends OpenBoardObject {
      * in format see background_color.
      * @type {?string} */
     text_color = null;  
-
 
      /** 
      * Feature color of the button, 
@@ -438,6 +462,13 @@ class OBButton extends OpenBoardObject {
      * (0 to 1, where 1 is the full height of the board).
      *  @type {?number} */
     height = null;
+
+
+    /**
+     * The type of card background
+     * @type {?("plain" | "folder")}
+     */
+    card_type = null
 
 
     /**
@@ -511,7 +542,6 @@ class OBButton extends OpenBoardObject {
         return this.vocalization || this.textInserted || this.label
     }
 
-
     static newID() {
         return Date.now().toString(36) + Math.random().toString(36).substring(2, 10);
     }
@@ -519,6 +549,7 @@ class OBButton extends OpenBoardObject {
     static makeEmptyButton() {
         return this.make({
             id: OBButton.newID(),
+            actions: ["&", ":return"],
             label: "",
             image_id: null,
             load_board: null,
@@ -544,6 +575,11 @@ class OBButton extends OpenBoardObject {
             "return": "return", 
         }
     }
+
+    static get fontSizes() {
+        return ["tiny", "small", "medium", "large", "huge", "giant"];
+    }
+
 }
 
 class OBGrid extends DataClass {
@@ -589,7 +625,9 @@ class OBGrid extends DataClass {
 
 }
 
-
+/**
+ * @template {OBButton} ButtonClass
+ */
 class OBBoard extends OpenBoardObject {
     /** 
      * The grid layout of the board.
@@ -629,13 +667,13 @@ class OBBoard extends OpenBoardObject {
     /**
      * The list of buttons on the board, 
      * where each button is an instance of OBButton.
-     *  @type {OBButton[]} */
+     *  @type {ButtonClass[]} */
     buttons = [];      
     static buttons_parser(value) { 
         let buttons = []
         if (value) {
             if (!Array.isArray(value)) {
-                throw new Error("Buttons must be an array");
+                throw new Error("Buttons must be an array not " + typeof value);
             } else {
                 buttons = value.map(b => OBButton.make(b)).filter(b => b.hidden === false);
             }
@@ -653,7 +691,7 @@ class OBBoard extends OpenBoardObject {
     /**
      * Gets a button by its ID from the board's buttons list.
      * @param {string} id - The ID of the button to retrieve.
-     * @returns {?OBButton} The button with the specified ID, or undefined if not found.
+     * @returns {?ButtonClass} The button with the specified ID, or undefined if not found.
      */
     getButtonByID(id) {
         return this.buttons.find(b => b.id == id);
@@ -684,7 +722,7 @@ class OBBoard extends OpenBoardObject {
      * This method will return unique positions and 
      * their corresponding button IDs.
      *
-     * @param {string[]} buttonIDs - An optional array of button IDs to filter the locations.
+     * @param {stirng[]} buttonIDs - An optional array of button IDs to filter the locations.
      * @returns {LocationInfo[]}
      */
     getButtonLocations(ids) {
@@ -770,7 +808,7 @@ class OBBoard extends OpenBoardObject {
      * @param {number} rows
      * @param {number} columns
      * @param {string} id - Optional ID for the new board. If not provided, a new ID will be generated.
-     * @returns {OBBoard}
+     * @returns {OBBoardEditable}
      */
     static makeEmptyBoard(rows, columns, id = OBButton.newID()) {
         const buttons = new Array(rows * columns).fill(0).map(() => OBButton.makeEmptyButton());

@@ -58,7 +58,6 @@ async function approveRequest(auth, data) {
         await Promise.all([
             sessionsRef(sid + '/requests/' + uid).remove(),
             sessionsRef(sid + '/participants/' + uid).set(session.requests[uid]),
-            sessionsRef(sid + '/updates/' + uid).set(now),
             tempUsersRef(uid, session.hostUID).set(true)
         ]);
     } 

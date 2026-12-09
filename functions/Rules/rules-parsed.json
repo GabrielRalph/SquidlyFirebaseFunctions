@@ -96,7 +96,8 @@
           ".read": true
         },
         "anonymous": {
-          ".read": true
+          ".read": true,
+          ".write": "(auth != null && root.child('sessions-v3/' + $sid).exists() && root.child('sessions-v3/' + $sid + '/hostUID').val() == auth.uid) && !(root.child('sessions-v3/'+ $sid +'/active').val() == true)"
         },
         "anonymousHostUID": {
           ".read": true,
@@ -143,16 +144,25 @@
             ".validate": "newData.exists() && newData.isString() && newData.val().length <= 512 && newData.val().length > -1"
           }
         },
-        "updates": {
+        "connections": {
           ".read": true,
           "host": {
             ".write": "auth != null && root.child('sessions-v3/'+ $sid).exists() && ( root.child('sessions-v3/' + $sid + '/hostUID').val() == auth.uid || ( root.child('sessions-v3/' + $sid + '/anonymousHostUID').val() == auth.uid && root.child('sessions-v3/' + $sid + '/anonymous').val() == true ) )",
-            ".validate": "newData.isNumber() && newData.val() > now - 30000 && newData.val() < now + 2000"
+            "$key": {
+              ".validate": "(!newData.exists()) || (newData.val() == true)"
+            }
           },
           "$uid": {
-            ".write": "auth != null && root.child('sessions-v3/'+ $sid +'/participants/'+auth.uid).exists()",
-            ".validate": "newData.isNumber() && newData.val() > now - 30000 && newData.val() < now + 2000"
+            ".write": "(auth != null && root.child('sessions-v3/'+ $sid +'/participants/'+auth.uid).exists()) && auth.uid == $uid",
+            "$key": {
+              ".validate": "(!newData.exists()) || (newData.val() == true)"
+            }
           }
+        },
+        "lastDisconnect": {
+          ".read": true,
+          ".write": "(auth != null && root.child('sessions-v3/'+ $sid).exists() && ( root.child('sessions-v3/' + $sid + '/hostUID').val() == auth.uid || ( root.child('sessions-v3/' + $sid + '/anonymousHostUID').val() == auth.uid && root.child('sessions-v3/' + $sid + '/anonymous').val() == true ) )) || (auth != null && root.child('sessions-v3/'+ $sid +'/participants/'+auth.uid).exists())",
+          ".validate": "newData.isNumber() && newData.val() <= now + 1000"
         }
       }
     },
@@ -512,9 +522,43 @@
         }
       }
     },
-    "connect-four": {
-      "$gameID": {
-        ".write": "auth != null &&  newData.hasChildren(['sequence', 'lastPlayer']) && newData.child('lastPlayer').isString() && newData.child('lastPlayer').val() == auth.uid && newData.child('sequence').isString() && data.child('sequence').val().matches(/^[0-6]+$/) && (!data.child('sequence').val().matches(/((0[^0]*){7})|((1[^1]*){7})|((2[^2]*){7})|((3[^3]*){7})|((4[^4]*){7})|((5[^5]*){7})|((6[^6]*){7})/)) && (   data.exists() ?      (       (data.child('lastPlayer').val()) != auth.uid &&       (newData.child('sequence').val()).beginsWith((data.child('sequence').val())) &&        (newData.child('sequence').val()).length == (data.child('sequence').val()).length + 1     ) :     (newData.child('sequence').val()).length == 1  )"
+    "board-file-systems": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || ($uid == 'squidly' && root.child('super-admin').child(auth.uid).exists()))",
+        ".write": "auth != null && (auth.uid == $uid || ($uid == 'squidly' && root.child('super-admin').child(auth.uid).exists()))"
+      }
+    },
+    "noci-track": {
+      ".read": "auth !== null",
+      "assessments": {
+        ".write": "auth !== null && data.parent().exists() && data.parent().child('editors').exists() && data.parent().child('editors').child(auth.uid).exists()"
+      }
+    },
+    "connect-4": {
+      "singleplayer": {
+        "$gameID": {
+          ".read": "auth != null",
+          "player1": {
+            ".write": "auth != null && !data.exists() && newData.isString() && newData.val() == auth.uid"
+          },
+          "sequence": {
+            ".write": "auth != null && data.parent().child('player1').exists() && data.parent().child('player1').val() == auth.uid && newData.isString() && newData.val().matches(/^[0-6]+$/) && (!(   newData.val().matches(/((0[^0]*){7}|(1[^1]*){7})/) ||   newData.val().matches(/((2[^2]*){7}|(3[^3]*){7})/) ||   newData.val().matches(/((4[^4]*){7}|(5[^5]*){7})/) ||   newData.val().matches(/(6[^6]*){7}/) )) && (   data.exists()   ? (       newData.val().beginsWith(data.val()) &&       newData.val().length == data.val().length + 1     )   : newData.val().length == 1 )"
+          }
+        }
+      },
+      "multiplayer": {
+        "$gameID": {
+          ".read": "auth != null",
+          "player1": {
+            ".write": "auth != null && !data.exists() && newData.isString() && newData.val() == auth.uid && !(   data.parent().exists() && data.parent().child('player2').exists() &&   data.parent().child('player2').val() == auth.uid )"
+          },
+          "player2": {
+            ".write": "auth != null && !data.exists() && newData.isString() && newData.val() == auth.uid && !(   data.parent().exists() && data.parent().child('player1').exists() &&   data.parent().child('player1').val() == auth.uid )"
+          },
+          "state": {
+            ".write": "auth != null && data.parent().exists() && (   (     data.parent().child('player1').exists() &&     data.parent().child('player1').val() == auth.uid   ) || (     data.parent().child('player2').exists() &&     data.parent().child('player2').val() == auth.uid   ) ) && newData.hasChildren(['sequence', 'lastPlayer']) && newData.child('lastPlayer').isString() && newData.child('lastPlayer').val() == auth.uid && newData.child('sequence').isString() && newData.child('sequence').val().matches(/^[0-6]+$/) && (!(   newData.child('sequence').val().matches(/((0[^0]*){7}|(1[^1]*){7})/) ||   newData.child('sequence').val().matches(/((2[^2]*){7}|(3[^3]*){7})/) ||   newData.child('sequence').val().matches(/((4[^4]*){7}|(5[^5]*){7})/) ||   newData.child('sequence').val().matches(/(6[^6]*){7}/) )) && (   data.exists()     ? (         data.child('lastPlayer').val() != auth.uid &&         newData.child('sequence').val().beginsWith(data.child('sequence').val()) &&         newData.child('sequence').val().length == data.child('sequence').val().length + 1       )     : (         newData.child('sequence').val().length == 1       ) )"
+          }
+        }
       }
     }
   }

@@ -16,84 +16,59 @@ const MAX_CONCURENT = 100;
  * If such sessions are found, they are ended.  
  */
 async function watchSessions() {
-    let max_ms =  SESSION_TIMEOUT_THRESHOLD_MINUTES * 60 * 1000;
+    const max_ms =  SESSION_TIMEOUT_THRESHOLD_MINUTES * 60 * 1000;
+    const usageChecker = new Usage();
 
+    // Get active sessions and init usage checker
+    const [activeSessions] = await Promise.all([
+        sessionsRef().orderByChild("active").equalTo(true).get(),
+        usageChecker.initialise()
+    ])
 
-    // Get all active sessions
-    let activeSessions = await sessionsRef().orderByChild("active").equalTo(true).get();
-    activeSessions = activeSessions.val();
+    const now = (new Date()).getTime();
 
-    let now = (new Date()).getTime();
-
-    // Check for sessions updated more than the threshold time ago.
-    if (activeSessions != null) {
-        let activeSessionCount = 0;
-        let dormantSessions = [];
-        let nonDormantSessions = [];
-        for (let sid in activeSessions) {
-            let {updates, participants} = activeSessions[sid];
-
-            // The host is active
-            let hostActive = now - updates.host < max_ms;
-
-            // At least one participant is active or there are no participants
-            let participantsActive = true;
-            if (participants) {
-                participantsActive = Object.keys(participants).
-                                            map(k => updates[k] - now < max_ms).
-                                            reduce((a, b) => a||b);
-            }
-
-            // If the host is not active and no participants are active,
-            // then the session is considered dormant.
-            if (!(hostActive && participantsActive)) {
-                dormantSessions.push(sid);
-            } else {
-                nonDormantSessions.push(sid);
-            }
-
-            activeSessionCount++;
-        }
-
-        debug(`SESSIONS: WATCH: ${activeSessionCount} active sessions of which ${dormantSessions.length} where dormant`);
-        const usageChecker = new Usage();
-        await usageChecker.initialise();
-        let checkUsage = async (sid) => {   
-            let {hostUID, startTime} = activeSessions[sid];
-            let usage = await usageChecker.getUserUsage(hostUID);
-            let rnow = (new Date()).getTime();
-            let duration = (rnow - startTime) / (1000 * 60); // in minutes
-            
-            // If the usage has been exceeded end the session.
-            if (duration > usage.remaining.minutes) {
-                // end session
-                debug(`SESSIONS: WATCH: Ending session ${sid} for user ${hostUID} as usage will be exceeded.`);
-                await endSession(sid);
-            // If the usage will be exceeded in the next threshold time, set an alert.
-            } else if ((duration + SESSION_TIMEOUT_THRESHOLD_MINUTES) > usage.remaining.minutes) {
-                // set alert
-                debug(`SESSIONS WATCH: Session ${sid} for user ${hostUID} will exceed usage in the next ${SESSION_TIMEOUT_THRESHOLD_MINUTES} minutes.`);
-                await sessionsRef(sid, "alerts").set(`time: ${Math.round(usage.available.minutes - duration)} minutes left`);
-            
-            } 
-        }
-
+    const results = await parallelChucks(
+        Object.entries(activeSessions.val() || {}).map(
+            ([sid, data]) => (async () => {
+                let active = true;
+                try {
+                    const {lastDisconnect, connections, hostUID, startTime} = data;
+                    const expired = now - (lastDisconnect ?? startTime) > max_ms;
     
-
-        let endSessionCallers = [
-            // End dormant sessions
-            ...dormantSessions.map(sid => {
-                return async () => await endSession(sid);
-            }),
-
-            // Check non dormant sessions for which the users usage will be exceeded in the next threshold time.
-            ...nonDormantSessions.map(sid => {
-                return async () => await checkUsage(sid);
+                    // If no one is connected and the time since 
+                    // last disconnect is past the threshold add
+                    // it to the dormant list
+                    if (expired && !connections) {
+                        active = false;
+                        debug(`SESSIONS: WATCH: Ending session ${sid} for user ${hostUID} due to inactivity.`);
+                        await endSession(sid);
+                    } else {
+                        let usage = await usageChecker.getUserUsage(hostUID);
+                        let rnow = (new Date()).getTime();
+                        let duration = (rnow - startTime) / (1000 * 60); // in minutes
+                        
+                        // If the usage has been exceeded end the session.
+                        if (duration > usage.remaining.minutes) {
+                            // end session
+                            debug(`SESSIONS: WATCH: Ending session ${sid} for user ${hostUID} as usage will be exceeded.`);
+                            active = false;
+                            await endSession(sid);
+                            
+                        // If the usage will be exceeded in the next threshold time, set an alert.
+                        } else if ((duration + SESSION_TIMEOUT_THRESHOLD_MINUTES) > usage.remaining.minutes) {
+                            // set alert
+                            debug(`SESSIONS WATCH: Session ${sid} for user ${hostUID} will exceed usage in the next ${SESSION_TIMEOUT_THRESHOLD_MINUTES} minutes.`);
+                            await sessionsRef(sid, "alerts").set(`time: ${Math.round(usage.remaining.minutes - duration)} minutes left`);
+                        } 
+                    } 
+                } catch (e) {
+                    debug(`SESSIONS: WATCH: Error processing session ${sid}: ${e}`);
+                }
+                return active;
             })
-        ];
-
-        await parallelChucks(endSessionCallers, MAX_CONCURENT)
-    }
+        ), MAX_CONCURENT
+    )
+    debug(`SESSIONS: WATCH: ${results.length} sessions, ${results.filter(Boolean).length} active`);
 }
 
 module.exports = {
