@@ -187,13 +187,13 @@ sessions-v3:
     connections:
       .read: true
       host:
-        .write: isHostOrAnonymousHost($sid)
         $key:
+          .write: isHostOrAnonymousHost($sid)
           .validate: (!newData.exists()) || (newData.val() == true)
 
       $uid:
-        .write: isParticipant() && auth.uid == $uid
         $key:
+          .write: isParticipant() && auth.uid == $uid
           .validate: (!newData.exists()) || (newData.val() == true)
       
     lastDisconnect:

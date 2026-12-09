@@ -1,6 +1,6 @@
 const nodemailer = require('nodemailer');   
 const Handlebars = require('handlebars');
-const { google } = require('googleapis');
+const { JWT } = require('google-auth-library');
 const fs = require('fs');
 const path = require('path');
 
@@ -16,7 +16,7 @@ const StandardAttachments = [
 ];
 
 async function getTransporter(from, PRIVATE_KEY) {
-  const auth = new google.auth.JWT({
+  const auth = new JWT({
       email: PRIVATE_KEY.client_email,
       key: PRIVATE_KEY.private_key,
       scopes: ['https://mail.google.com/'],
