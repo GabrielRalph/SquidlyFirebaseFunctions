@@ -10,6 +10,7 @@ process.env.FIREBASE_CONFIG ??= JSON.stringify({
 
 const { default: searchModule } = await import("../../Symbols/search.js");
 const { updateBoardContext } = await import("./agent/tools.js");
+const { agent } = await import("./agent/agent.js");
 const { runAgent } = await import("./main-agent.js");
 const { Thread } = await import("./threads.js");
 const {
@@ -50,12 +51,11 @@ function makeDraftBoard({ rows = 1, columns = 2 } = {}) {
 }
 
 describe("runAgent", () => {
-	it("takes strictly (agent, newMessage, thread), resolves OpenBoard icons, and updates Thread state", async (t) => {
-		assert.equal(runAgent.length, 3);
+	it("takes strictly (newMessage, thread), resolves OpenBoard icons, and updates Thread state", async (t) => {
+		assert.equal(runAgent.length, 2);
 		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
 
 		const thread = new Thread("user-42", "default");
-		const fakeAgent = { name: "FakeAACAgent" };
 		const symbolCalls = [];
 
 		t.mock.method(
@@ -81,7 +81,7 @@ describe("runAgent", () => {
 			"run",
 			async (agentArg, inputItems, { context }) => {
 				turn += 1;
-				assert.equal(agentArg, fakeAgent);
+				assert.equal(agentArg, agent);
 				t.mock.timers.tick(100);
 				if (turn === 1) {
 					assert.deepEqual(inputItems, [
@@ -118,7 +118,7 @@ describe("runAgent", () => {
 			},
 		);
 
-		const turn1 = await runAgent(fakeAgent, "  Make a food board  ", thread);
+		const turn1 = await runAgent("  Make a food board  ", thread);
 		assert.deepEqual(turn1, {
 			reply: "How many rows and columns would you like?",
 			outputBoard: null,
@@ -134,7 +134,7 @@ describe("runAgent", () => {
 		]);
 
 		t.mock.timers.tick(50);
-		const turn2 = await runAgent(fakeAgent, "1 row by 2 columns", thread);
+		const turn2 = await runAgent("1 row by 2 columns", thread);
 		assert.equal(turn2.reply, "Here is your 1x2 food board!");
 		assert.equal(turn2.outputBoard?.format, "open-board-0.1");
 		assert.equal(turn2.outputBoard?.buttons.length, 2);
@@ -154,7 +154,7 @@ describe("runAgent", () => {
 		});
 
 		for (const bad of ["", "   \n\t  ", null, undefined, 123, {}]) {
-			await assert.rejects(() => runAgent({}, bad, thread), {
+			await assert.rejects(() => runAgent(bad, thread), {
 				name: "TypeError",
 				message: "message must be a non-empty string",
 			});
@@ -173,7 +173,7 @@ describe("runAgent", () => {
 			runContext: { context },
 			history: [],
 		});
-		await assert.rejects(() => runAgent({}, "hello", thread), {
+		await assert.rejects(() => runAgent("hello", thread), {
 			message: "No final output",
 		});
 
@@ -183,7 +183,7 @@ describe("runAgent", () => {
 			runContext: { context },
 			history: [],
 		});
-		await assert.rejects(() => runAgent({}, "hello", thread), {
+		await assert.rejects(() => runAgent("hello", thread), {
 			message: "Context was not updated in this run",
 		});
 
@@ -197,7 +197,7 @@ describe("runAgent", () => {
 				history: [],
 			};
 		};
-		await assert.rejects(() => runAgent({}, "hello", thread), {
+		await assert.rejects(() => runAgent("hello", thread), {
 			message: "No board submitted for complete requirements",
 		});
 
@@ -211,7 +211,7 @@ describe("runAgent", () => {
 				history: [],
 			};
 		};
-		await assert.rejects(() => runAgent({}, "hello", thread));
+		await assert.rejects(() => runAgent("hello", thread));
 	});
 
 	it("leaves thread state completely untouched if run mutates context and later fails during conversion", async (t) => {
@@ -244,7 +244,7 @@ describe("runAgent", () => {
 		});
 
 		await assert.rejects(
-			() => runAgent({}, "1x2 board", thread),
+			() => runAgent("1x2 board", thread),
 			/No icon found for keyword/,
 		);
 

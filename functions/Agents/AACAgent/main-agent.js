@@ -6,6 +6,7 @@ import {
 	convertOpenBoard,
 	DEFAULT_SYMBOL_SETS,
 } from "./utils/openboard-converter.js";
+import { agent } from "./agent/agent.js";
 
 function hasBoardContextUpdate(newItems) {
 	return (
@@ -31,12 +32,11 @@ function parseValidatedContext(runContext) {
 }
 
 /**
- * @param {import("@openai/agents").Agent} agent
  * @param {string} newMessage
  * @param {import("./threads.js").Thread} thread
  * @returns {Promise<{ reply: string, outputBoard: object | null }>}
  */
-export async function runAgent(agent, newMessage, thread) {
+export async function runAgent(newMessage, thread) {
 	if (typeof newMessage !== "string" || newMessage.trim().length === 0) {
 		throw new TypeError("message must be a non-empty string");
 	}

@@ -1,7 +1,6 @@
 import { onCall } from "firebase-functions/https";
 import { error as logError } from "firebase-functions/logger";
 import { isNonNullObject, validateData } from "../../Shared/shared.js";
-import { agent } from "./agent/agent.js";
 import { runAgent } from "./main-agent.js";
 import { Thread, ThreadLockError } from "./threads.js";
 
@@ -43,35 +42,40 @@ export const onInvokeAgent = onCall(
 	{ region: "australia-southeast1", timeoutSeconds: 180 },
 	async (req) => {
 		const errors = [];
-		if (!(await validateData(req, VALIDATORS, errors))) {
-			return { errors, threadId: null, reply: null, outputBoard: null };
+		let threadId = null;
+		let reply = null;	
+		let outputBoard = null;
+
+		if ((await validateData(req, VALIDATORS, errors))) {
+			const thread = new Thread(req.auth.uid, req.data.threadId);
+			try {
+				await thread.lock();
+				await thread.get();
+	
+				({ reply, outputBoard } = await runAgent(
+					req.data.message,
+					thread,
+				));
+
+				await thread.update();
+				threadId = thread.id;
+			} catch (err) {
+				if (err instanceof ThreadLockError) {
+					errors.push(err.message);
+				} else {
+					logError("AACAgent invokeAgent failed", err);
+					errors.push("Failed to process agent request.");
+				}
+				threadId = thread.id;
+			} finally {
+				try {
+					await thread.unlock();
+				} catch (unlockErr) {
+					logError("AACAgent failed to release thread lock", unlockErr);
+				}
+			}
 		}
 
-		const thread = new Thread(req.auth.uid, req.data.threadId);
-		try {
-			await thread.lock();
-			await thread.get();
-			const { reply, outputBoard } = await runAgent(
-				agent,
-				req.data.message,
-				thread,
-			);
-			await thread.update();
-			return { errors, threadId: thread.id, reply, outputBoard };
-		} catch (err) {
-			if (err instanceof ThreadLockError) {
-				errors.push(err.message);
-			} else {
-				logError("AACAgent invokeAgent failed", err);
-				errors.push("Failed to process agent request.");
-			}
-			return { errors, threadId: thread.id, reply: null, outputBoard: null };
-		} finally {
-			try {
-				await thread.unlock();
-			} catch (unlockErr) {
-				logError("AACAgent failed to release thread lock", unlockErr);
-			}
-		}
+		return { errors, threadId, reply, outputBoard};
 	},
 );
