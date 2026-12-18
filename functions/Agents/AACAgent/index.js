@@ -3,8 +3,13 @@ import { error as logError } from "firebase-functions/logger";
 import { isNonNullObject, validateData } from "../../Shared/shared.js";
 import { runAgent } from "./main-agent.js";
 import { Thread, ThreadLockError } from "./threads.js";
+import { setDefaultOpenAIKey } from "@openai/agents";
+import { defineSecret } from "firebase-functions/params";
+
 
 const isPlainObject = (v) => isNonNullObject(v) && !Array.isArray(v);
+
+const OpenAIKey = defineSecret("OPENAI_API_KEY");
 
 export const VALIDATORS = [
 	(req) => {
@@ -39,7 +44,11 @@ export const VALIDATORS = [
 ];
 
 export const onInvokeAgent = onCall(
-	{ region: "australia-southeast1", timeoutSeconds: 180 },
+	{ 
+		region: "australia-southeast1", 
+		timeoutSeconds: 180,
+		secrets: [OpenAIKey]
+	},
 	async (req) => {
 		const errors = [];
 		let threadId = null;
@@ -47,17 +56,16 @@ export const onInvokeAgent = onCall(
 		let outputBoard = null;
 
 		if ((await validateData(req, VALIDATORS, errors))) {
+			setDefaultOpenAIKey(OpenAIKey.value());
 			const thread = new Thread(req.auth.uid, req.data.threadId);
 			try {
 				await thread.lock();
 				await thread.get();
 	
-				({ reply, outputBoard } = await runAgent(
-					req.data.message,
-					thread,
-				));
+				const result = await runAgent(req.data.message, thread);
 
 				await thread.update();
+				({ reply, outputBoard } = result);
 				threadId = thread.id;
 			} catch (err) {
 				if (err instanceof ThreadLockError) {

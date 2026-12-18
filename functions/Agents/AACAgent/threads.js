@@ -6,6 +6,7 @@ export const DEFAULT_LEASE_MS = 190_000;
 export const THREAD_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const MAX_RETAINED_USER_TURNS = 5;
+const THREADS_COLLECTION = "aac-threads";
 
 const createDefaultContext = () => ({
 	requirements: { topic: null, rows: null, columns: null },
@@ -36,6 +37,13 @@ export class ThreadLockError extends Error {
 	}
 }
 
+export class ThreadOwnershipError extends Error {
+	constructor() {
+		super("Thread does not belong to this user.");
+		this.name = "ThreadOwnershipError";
+	}
+}
+
 export class Thread {
 	#lockOwner = null;
 
@@ -56,7 +64,7 @@ export class Thread {
 	}
 
 	constructor(uid, id = DEFAULT_THREAD_ID) {
-		if (typeof uid !== "string" || uid.length === 0) {
+		if (typeof uid !== "string" || uid.length === 0 || uid.includes("/")) {
 			throw new TypeError("uid must be a non-empty string");
 		}
 		this.uid = uid;
@@ -74,15 +82,20 @@ export class Thread {
 	}
 
 	#getRef() {
-		return fstore
-			.collection("users")
-			.doc(this.uid)
-			.collection("aacThreads")
-			.doc(this.id);
+		return fstore.collection(THREADS_COLLECTION).doc(`${this.uid}-${this.id}`);
+	}
+
+	// The doc id `${uid}-${id}` is not injective when uid contains '-' (custom
+	// uids), so the stored uid is the source of truth for ownership.
+	#assertOwner(snap) {
+		if (snap.exists && snap.data()?.uid !== this.uid) {
+			throw new ThreadOwnershipError();
+		}
 	}
 
 	async get() {
 		const snap = await this.#getRef().get();
+		this.#assertOwner(snap);
 		if (!snap.exists) {
 			this.context = createDefaultContext();
 			this.sdkHistory = [];
@@ -118,6 +131,7 @@ export class Thread {
 
 		await fstore.runTransaction(async (tx) => {
 			const snap = await tx.get(ref);
+			this.#assertOwner(snap);
 			const lock = snap.data()?.lock;
 			if (
 				lock &&
@@ -131,6 +145,7 @@ export class Thread {
 			tx.set(
 				ref,
 				{
+					uid: this.uid,
 					lock: {
 						owner,
 						acquiredAt,

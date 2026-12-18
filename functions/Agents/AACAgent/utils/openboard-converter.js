@@ -1,4 +1,4 @@
-const MAX_GRID_SIZE = 10_000;
+const MAX_GRID_SIZE = 20;
 
 export const DEFAULT_SYMBOL_SETS = [
 	"ARASAAC",
@@ -40,10 +40,10 @@ export async function convertOpenBoard(draft, { searchSymbols, uid } = {}) {
 	if (
 		rows > MAX_GRID_SIZE ||
 		columns > MAX_GRID_SIZE ||
-		rows * columns > MAX_GRID_SIZE
+		rows * columns > MAX_GRID_SIZE * MAX_GRID_SIZE
 	) {
 		throw new RangeError(
-			"Board grid exceeds the 10,000-cell or per-axis limit",
+			"Board grid exceeds the 20-cell or per-axis limit",
 		);
 	}
 	if (draft.buttons.length > rows * columns) {

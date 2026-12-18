@@ -13,6 +13,7 @@ const {
 	DEFAULT_THREAD_ID,
 	Thread,
 	ThreadLockError,
+	ThreadOwnershipError,
 } = await import("./threads.js");
 
 function assertValidFirestoreValue(value, path = "root") {
@@ -159,7 +160,7 @@ describe("Thread.get", () => {
 		const returned = await thread.get();
 
 		assert.equal(returned, thread);
-		assert.equal(store.has("users/u1/aacThreads/default"), false);
+		assert.equal(store.has("aac-threads/u1-default"), false);
 		assert.equal(thread.outputBoard, null);
 		assert.equal(thread.isRunning, false);
 	});
@@ -178,7 +179,8 @@ describe("Thread.get", () => {
 			format: "open-board-0.1",
 			grid: { rows: 1, columns: 1, order: [["btn-1"]] },
 		};
-		store.set("users/u1/aacThreads/food", {
+		store.set("aac-threads/u1-food", {
+			uid: "u1",
 			context: {
 				requirements: { topic: "food", rows: 1, columns: 1 },
 				board: null,
@@ -212,7 +214,8 @@ describe("Thread.get", () => {
 
 	it("throws SyntaxError on malformed historyJson or outputBoardJson without partial mutation", async (t) => {
 		const store = attachFakeFirestore(t);
-		store.set("users/u1/aacThreads/broken", {
+		store.set("aac-threads/u1-broken", {
+			uid: "u1",
 			context: { requirements: { topic: "food", rows: null, columns: null }, board: null },
 			outputBoardJson: "{not-valid-json",
 		});
@@ -220,6 +223,27 @@ describe("Thread.get", () => {
 		const thread = new Thread("u1", "broken");
 		await assert.rejects(() => thread.get(), SyntaxError);
 		assert.equal(thread.context.requirements.topic, null);
+	});
+});
+
+describe("Thread ownership", () => {
+	it("rejects get and lock when a colliding doc id belongs to another uid", async (t) => {
+		const store = attachFakeFirestore(t);
+		const victim = new Thread("alice", "work-notes");
+		await victim.lock();
+		await victim.unlock();
+		assert.equal(store.get("aac-threads/alice-work-notes").uid, "alice");
+
+		// uid "alice-work" + threadId "notes" maps to the same doc id.
+		const attacker = new Thread("alice-work", "notes");
+		await assert.rejects(() => attacker.get(), ThreadOwnershipError);
+		await assert.rejects(() => attacker.lock(), ThreadOwnershipError);
+		assert.equal(attacker.isLocked, false);
+		assert.equal(store.get("aac-threads/alice-work-notes").uid, "alice");
+	});
+
+	it("rejects uids containing '/'", () => {
+		assert.throws(() => new Thread("a/b", "default"), TypeError);
 	});
 });
 
@@ -233,7 +257,7 @@ describe("Thread.lock and Thread.unlock", () => {
 
 		assert.equal(first.isLocked, true);
 		assert.equal(first.isRunning, true);
-		assert.deepEqual(store.get("users/u1/aacThreads/default").lock, {
+		assert.deepEqual(store.get("aac-threads/u1-default").lock, {
 			owner: owner1,
 			acquiredAt: 10_000,
 			expiresAt: 10_000 + DEFAULT_LEASE_MS,
@@ -248,19 +272,19 @@ describe("Thread.lock and Thread.unlock", () => {
 		);
 
 		await contender.unlock();
-		assert.equal(store.get("users/u1/aacThreads/default").lock.owner, owner1);
+		assert.equal(store.get("aac-threads/u1-default").lock.owner, owner1);
 
 		t.mock.timers.tick(DEFAULT_LEASE_MS);
 		const owner2 = await contender.lock();
 		assert.notEqual(owner2, owner1);
 
 		await first.unlock();
-		assert.equal(store.get("users/u1/aacThreads/default").lock.owner, owner2);
+		assert.equal(store.get("aac-threads/u1-default").lock.owner, owner2);
 
 		await contender.unlock();
 		assert.equal(contender.isLocked, false);
 		assert.equal(contender.isRunning, false);
-		assert.equal(store.get("users/u1/aacThreads/default").lock, null);
+		assert.equal(store.get("aac-threads/u1-default").lock, null);
 	});
 });
 
@@ -275,7 +299,7 @@ describe("Thread.update", () => {
 				err instanceof ThreadLockError &&
 				err.message === "Cannot update thread without holding lock.",
 		);
-		assert.equal(store.has("users/u1/aacThreads/default"), false);
+		assert.equal(store.has("aac-threads/u1-default"), false);
 
 		await thread.lock();
 		await thread.unlock();
@@ -311,7 +335,7 @@ describe("Thread.update", () => {
 
 		await thread.update();
 
-		const saved = store.get("users/u1/aacThreads/default");
+		const saved = store.get("aac-threads/u1-default");
 		const persistedHistory = JSON.parse(saved.historyJson);
 		assert.deepEqual(
 			persistedHistory
@@ -352,7 +376,7 @@ describe("Thread.update", () => {
 		);
 		assert.equal(stale.isLocked, false);
 
-		const saved = store.get("users/u1/aacThreads/default");
+		const saved = store.get("aac-threads/u1-default");
 		assert.equal(saved.context.requirements.topic, "newer-topic");
 		assert.equal(saved.lock.owner, newerOwner);
 	});

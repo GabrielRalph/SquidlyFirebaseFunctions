@@ -251,7 +251,7 @@ describe("onInvokeAgent", () => {
 		assert.deepEqual(otherTurn.errors, []);
 		assert.equal(otherTurn.threadId, "drinks");
 
-		const storedDefault = store.get("users/u1/aacThreads/default");
+		const storedDefault = store.get("aac-threads/u1-default");
 		assert.equal(storedDefault.lock, null);
 		assert.equal(storedDefault.messages.length, 12);
 		assert.equal(
@@ -300,7 +300,7 @@ describe("onInvokeAgent", () => {
 			outputBoard: null,
 		});
 		assert.equal(
-			store.get("users/u1/aacThreads/default").lock.owner,
+			store.get("aac-threads/u1-default").lock.owner,
 			activeOwner,
 		);
 
@@ -336,7 +336,7 @@ describe("onInvokeAgent", () => {
 			reply: null,
 			outputBoard: null,
 		});
-		const stored = store.get("users/u1/aacThreads/default");
+		const stored = store.get("aac-threads/u1-default");
 		assert.equal(stored.context.requirements.topic, "newer");
 		assert.equal(stored.lock.owner, newerOwner);
 	});
@@ -364,7 +364,7 @@ describe("onInvokeAgent", () => {
 			outputBoard: null,
 		});
 		assert.ok(logged.some((entry) => entry.includes("AACAgent invokeAgent failed")));
-		assert.equal(store.get("users/u1/aacThreads/default").lock, null);
+		assert.equal(store.get("aac-threads/u1-default").lock, null);
 
 		// Unlock failure inside finally logs without throwing
 		t.mock.method(Thread.prototype, "unlock", async () => {
