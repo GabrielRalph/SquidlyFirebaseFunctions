@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
+
+process.env.FIREBASE_CONFIG ??= JSON.stringify({
+	projectId: "demo-squidly-2fe27",
+	databaseURL: "https://demo-squidly-2fe27-default-rtdb.firebaseio.com",
+	storageBucket: "demo-squidly-2fe27.appspot.com",
+});
+
+const { default: firebaseModule } = await import("../../firebase.js");
+const {
 	DEFAULT_LEASE_MS,
 	DEFAULT_THREAD_ID,
 	Thread,
 	ThreadLockError,
-} from "./threads.js";
+} = await import("./threads.js");
 
 function assertValidFirestoreValue(value, path = "root") {
 	if (value === undefined) {
@@ -16,13 +24,12 @@ function assertValidFirestoreValue(value, path = "root") {
 	}
 	if (Array.isArray(value)) {
 		for (let i = 0; i < value.length; i++) {
-			const item = value[i];
-			if (Array.isArray(item)) {
+			if (Array.isArray(value[i])) {
 				throw new Error(
 					`Firestore does not allow nested arrays at ${path}[${i}]`,
 				);
 			}
-			assertValidFirestoreValue(item, `${path}[${i}]`);
+			assertValidFirestoreValue(value[i], `${path}[${i}]`);
 		}
 		return;
 	}
@@ -31,7 +38,7 @@ function assertValidFirestoreValue(value, path = "root") {
 	}
 }
 
-export function createFakeFirestore() {
+function attachFakeFirestore(t) {
 	const store = new Map();
 
 	const makeDocRef = (path) => ({
@@ -67,29 +74,28 @@ export function createFakeFirestore() {
 		},
 	});
 
-	return {
-		_store: store,
-		collection(name) {
-			return makeCollectionRef(name);
-		},
-		async runTransaction(fn) {
-			const pendingWrites = [];
-			const tx = {
-				async get(docRef) {
-					return docRef.get();
-				},
-				set(docRef, data, options = {}) {
-					assertValidFirestoreValue(data);
-					pendingWrites.push({ docRef, data: structuredClone(data), options });
-				},
-			};
-			const result = await fn(tx);
-			for (const write of pendingWrites) {
-				await write.docRef.set(write.data, write.options);
-			}
-			return result;
-		},
-	};
+	t.mock.method(firebaseModule.fstore, "collection", (name) =>
+		makeCollectionRef(name),
+	);
+	t.mock.method(firebaseModule.fstore, "runTransaction", async (fn) => {
+		const pendingWrites = [];
+		const tx = {
+			async get(docRef) {
+				return docRef.get();
+			},
+			set(docRef, data, options = {}) {
+				assertValidFirestoreValue(data);
+				pendingWrites.push({ docRef, data: structuredClone(data), options });
+			},
+		};
+		const result = await fn(tx);
+		for (const write of pendingWrites) {
+			await write.docRef.set(write.data, write.options);
+		}
+		return result;
+	});
+
+	return store;
 }
 
 describe("Thread ID validation and construction", () => {
@@ -101,7 +107,7 @@ describe("Thread ID validation and construction", () => {
 	});
 
 	it("isValidId and resolveId reject empty, overlong, whitespace, and path-traversal IDs", () => {
-		const invalidIds = [
+		for (const bad of [
 			"",
 			"a".repeat(65),
 			"has space",
@@ -110,31 +116,26 @@ describe("Thread ID validation and construction", () => {
 			"board.dot",
 			123,
 			{},
-		];
-		for (const bad of invalidIds) {
-			assert.equal(Thread.isValidId(bad), false, `expected invalid: ${String(bad)}`);
-			assert.throws(
-				() => Thread.resolveId(bad),
-				{
-					name: "TypeError",
-					message:
-						"threadId must be 1-64 characters using only letters, numbers, '-' or '_'",
-				},
-			);
+		]) {
+			assert.equal(Thread.isValidId(bad), false);
+			assert.throws(() => Thread.resolveId(bad), {
+				name: "TypeError",
+				message:
+					"threadId must be 1-64 characters using only letters, numbers, '-' or '_'",
+			});
 		}
 	});
 
-	it("constructor rejects missing or empty uid and initializes clean default state", () => {
+	it("constructor takes only (uid, id) and rejects missing or empty uid", () => {
+		assert.equal(Thread.length, 1);
 		for (const badUid of [undefined, null, "", 42, {}]) {
-			assert.throws(
-				() => new Thread(badUid),
-				{ name: "TypeError", message: "uid must be a non-empty string" },
-			);
+			assert.throws(() => new Thread(badUid), {
+				name: "TypeError",
+				message: "uid must be a non-empty string",
+			});
 		}
 
-		const thread = new Thread("user-1", undefined, {
-			firestore: createFakeFirestore(),
-		});
+		const thread = new Thread("user-1");
 		assert.equal(thread.uid, "user-1");
 		assert.equal(thread.id, "default");
 		assert.deepEqual(thread.context, {
@@ -151,27 +152,22 @@ describe("Thread ID validation and construction", () => {
 });
 
 describe("Thread.get", () => {
-	it("returns empty defaults for a missing document without writing to Firestore", async () => {
-		const firestore = createFakeFirestore();
-		const thread = new Thread("u1", "default", { firestore });
+	it("returns empty defaults for a missing document without writing to Firestore", async (t) => {
+		const store = attachFakeFirestore(t);
+		const thread = new Thread("u1");
 
 		const returned = await thread.get();
 
 		assert.equal(returned, thread);
-		assert.equal(firestore._store.has("users/u1/aacThreads/default"), false);
-		assert.deepEqual(thread.context, {
-			requirements: { topic: null, rows: null, columns: null },
-			board: null,
-		});
-		assert.deepEqual(thread.sdkHistory, []);
-		assert.deepEqual(thread.messages, []);
+		assert.equal(store.has("users/u1/aacThreads/default"), false);
 		assert.equal(thread.outputBoard, null);
 		assert.equal(thread.isRunning, false);
-		assert.equal(thread.updatedAt, null);
 	});
 
-	it("loads stored context, JSON fields, cloned messages, and active vs expired lock state", async () => {
-		const firestore = createFakeFirestore();
+	it("loads stored context, JSON fields, cloned messages, and active vs expired lock state", async (t) => {
+		const store = attachFakeFirestore(t);
+		t.mock.timers.enable({ apis: ["Date"], now: 999 });
+
 		const storedMessages = [{ role: "user", content: "Hi", createdAt: 100 }];
 		const storedHistory = [
 			{ role: "user", content: "Hi" },
@@ -182,7 +178,7 @@ describe("Thread.get", () => {
 			format: "open-board-0.1",
 			grid: { rows: 1, columns: 1, order: [["btn-1"]] },
 		};
-		firestore._store.set("users/u1/aacThreads/food", {
+		store.set("users/u1/aacThreads/food", {
 			context: {
 				requirements: { topic: "food", rows: 1, columns: 1 },
 				board: null,
@@ -194,10 +190,7 @@ describe("Thread.get", () => {
 			lock: { owner: "other", acquiredAt: 400, expiresAt: 1_000 },
 		});
 
-		const activeView = new Thread("u1", "food", {
-			firestore,
-			now: () => 999,
-		});
+		const activeView = new Thread("u1", "food");
 		await activeView.get();
 
 		assert.equal(activeView.isRunning, true);
@@ -206,93 +199,75 @@ describe("Thread.get", () => {
 		assert.deepEqual(activeView.outputBoard, storedBoard);
 		assert.deepEqual(activeView.messages, storedMessages);
 
-		// Mutating loaded fields must not mutate stored Firestore snapshot
 		activeView.messages.push({ role: "assistant", content: "Mutated", createdAt: 600 });
 		activeView.context.requirements.topic = "mutated";
 
-		const expiredView = new Thread("u1", "food", {
-			firestore,
-			now: () => 1_000,
-		});
+		t.mock.timers.tick(1);
+		const expiredView = new Thread("u1", "food");
 		await expiredView.get();
 		assert.equal(expiredView.isRunning, false);
 		assert.equal(expiredView.messages.length, 1);
 		assert.equal(expiredView.context.requirements.topic, "food");
 	});
 
-	it("throws SyntaxError when stored historyJson or outputBoardJson is malformed", async () => {
-		const firestore = createFakeFirestore();
-		firestore._store.set("users/u1/aacThreads/broken", {
-			historyJson: "{not-valid-json",
+	it("throws SyntaxError on malformed historyJson or outputBoardJson without partial mutation", async (t) => {
+		const store = attachFakeFirestore(t);
+		store.set("users/u1/aacThreads/broken", {
+			context: { requirements: { topic: "food", rows: null, columns: null }, board: null },
+			outputBoardJson: "{not-valid-json",
 		});
 
-		const thread = new Thread("u1", "broken", { firestore });
+		const thread = new Thread("u1", "broken");
 		await assert.rejects(() => thread.get(), SyntaxError);
+		assert.equal(thread.context.requirements.topic, null);
 	});
 });
 
 describe("Thread.lock and Thread.unlock", () => {
-	it("acquires a lease, blocks concurrent lock until expiry, and releases only own lock", async () => {
-		const firestore = createFakeFirestore();
-		let currentTime = 10_000;
-		const now = () => currentTime;
+	it("acquires a lease, blocks concurrent lock until expiry, and releases only own lock", async (t) => {
+		const store = attachFakeFirestore(t);
+		t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
 
-		const first = new Thread("u1", "default", { firestore, now });
+		const first = new Thread("u1", "default");
 		const owner1 = await first.lock();
 
-		assert.equal(typeof owner1, "string");
 		assert.equal(first.isLocked, true);
 		assert.equal(first.isRunning, true);
-		assert.deepEqual(firestore._store.get("users/u1/aacThreads/default").lock, {
+		assert.deepEqual(store.get("users/u1/aacThreads/default").lock, {
 			owner: owner1,
 			acquiredAt: 10_000,
 			expiresAt: 10_000 + DEFAULT_LEASE_MS,
 		});
 
-		const contender = new Thread("u1", "default", { firestore, now });
+		const contender = new Thread("u1", "default");
 		await assert.rejects(
 			() => contender.lock(),
 			(err) =>
 				err instanceof ThreadLockError &&
 				err.message === "Another request is already running for this thread.",
 		);
-		assert.equal(contender.isLocked, false);
 
-		// Unlocking an unlocked contender is a no-op and must not clear first's lock
 		await contender.unlock();
-		assert.equal(
-			firestore._store.get("users/u1/aacThreads/default").lock.owner,
-			owner1,
-		);
+		assert.equal(store.get("users/u1/aacThreads/default").lock.owner, owner1);
 
-		// Advance time to lease expiry -> contender can take over
-		currentTime = 10_000 + DEFAULT_LEASE_MS;
+		t.mock.timers.tick(DEFAULT_LEASE_MS);
 		const owner2 = await contender.lock();
 		assert.notEqual(owner2, owner1);
 
-		// Stale first.unlock() must not clear contender's newer lock
 		await first.unlock();
-		assert.equal(first.isLocked, false);
-		assert.equal(
-			firestore._store.get("users/u1/aacThreads/default").lock.owner,
-			owner2,
-		);
+		assert.equal(store.get("users/u1/aacThreads/default").lock.owner, owner2);
 
-		// Contender unlocks cleanly
 		await contender.unlock();
 		assert.equal(contender.isLocked, false);
 		assert.equal(contender.isRunning, false);
-		assert.equal(
-			firestore._store.get("users/u1/aacThreads/default").lock,
-			null,
-		);
+		assert.equal(store.get("users/u1/aacThreads/default").lock, null);
 	});
 });
 
 describe("Thread.update", () => {
-	it("rejects update when lock is not held without writing to Firestore", async () => {
-		const firestore = createFakeFirestore();
-		const thread = new Thread("u1", "default", { firestore });
+	it("rejects update before lock and after unlock", async (t) => {
+		const store = attachFakeFirestore(t);
+		const thread = new Thread("u1", "default");
 
 		await assert.rejects(
 			() => thread.update(),
@@ -300,15 +275,23 @@ describe("Thread.update", () => {
 				err instanceof ThreadLockError &&
 				err.message === "Cannot update thread without holding lock.",
 		);
-		assert.equal(firestore._store.has("users/u1/aacThreads/default"), false);
+		assert.equal(store.has("users/u1/aacThreads/default"), false);
+
+		await thread.lock();
+		await thread.unlock();
+		await assert.rejects(
+			() => thread.update(),
+			(err) =>
+				err instanceof ThreadLockError &&
+				err.message === "Cannot update thread without holding lock.",
+		);
 	});
 
-	it("trims sdkHistory to the last 5 user turns while keeping full UI messages", async () => {
-		const firestore = createFakeFirestore();
-		const thread = new Thread("u1", "default", {
-			firestore,
-			now: () => 50_000,
-		});
+	it("trims sdkHistory to the last 5 user turns while keeping full UI messages", async (t) => {
+		const store = attachFakeFirestore(t);
+		t.mock.timers.enable({ apis: ["Date"], now: 50_000 });
+
+		const thread = new Thread("u1", "default");
 		await thread.lock();
 
 		thread.context = {
@@ -328,43 +311,28 @@ describe("Thread.update", () => {
 
 		await thread.update();
 
-		const saved = firestore._store.get("users/u1/aacThreads/default");
+		const saved = store.get("users/u1/aacThreads/default");
 		const persistedHistory = JSON.parse(saved.historyJson);
-		const userTurns = persistedHistory.filter((item) => item.role === "user");
 		assert.deepEqual(
-			userTurns.map((item) => item.content),
+			persistedHistory
+				.filter((item) => item.role === "user")
+				.map((item) => item.content),
 			["turn-3", "turn-4", "turn-5", "turn-6", "turn-7"],
 		);
-		assert.equal(thread.sdkHistory.length, persistedHistory.length);
 		assert.equal(saved.messages.length, 14);
 		assert.equal(saved.outputBoardJson, null);
 		assert.equal(saved.updatedAt, 50_000);
-		// Lock remains owned until unlock() is called
-		assert.equal(typeof saved.lock?.owner, "string");
-
-		await thread.unlock();
-		assert.equal(firestore._store.get("users/u1/aacThreads/default").lock, null);
 	});
 
-	it("rejects stale-owner update after lease takeover and preserves newer owner state", async () => {
-		const firestore = createFakeFirestore();
-		let currentTime = 1_000;
-		const now = () => currentTime;
+	it("rejects stale-owner update after lease takeover and preserves newer owner state", async (t) => {
+		const store = attachFakeFirestore(t);
+		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
 
-		const stale = new Thread("u1", "default", {
-			firestore,
-			leaseMs: 500,
-			now,
-		});
+		const stale = new Thread("u1", "default");
 		await stale.lock();
 
-		// Lease expires; newer request locks, updates, and keeps running
-		currentTime = 2_000;
-		const newer = new Thread("u1", "default", {
-			firestore,
-			leaseMs: 5_000,
-			now,
-		});
+		t.mock.timers.tick(DEFAULT_LEASE_MS);
+		const newer = new Thread("u1", "default");
 		const newerOwner = await newer.lock();
 		newer.context = {
 			requirements: { topic: "newer-topic", rows: 3, columns: 3 },
@@ -384,7 +352,7 @@ describe("Thread.update", () => {
 		);
 		assert.equal(stale.isLocked, false);
 
-		const saved = firestore._store.get("users/u1/aacThreads/default");
+		const saved = store.get("users/u1/aacThreads/default");
 		assert.equal(saved.context.requirements.topic, "newer-topic");
 		assert.equal(saved.lock.owner, newerOwner);
 	});

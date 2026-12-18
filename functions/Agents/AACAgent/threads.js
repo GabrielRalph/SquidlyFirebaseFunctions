@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { fstore } from "../../firebase.js";
 
 export const DEFAULT_THREAD_ID = "default";
 export const DEFAULT_LEASE_MS = 190_000;
@@ -36,9 +37,6 @@ export class ThreadLockError extends Error {
 }
 
 export class Thread {
-	#firestore;
-	#leaseMs;
-	#now;
 	#lockOwner = null;
 
 	static isValidId(rawId) {
@@ -57,11 +55,7 @@ export class Thread {
 		return rawId;
 	}
 
-	constructor(
-		uid,
-		id = DEFAULT_THREAD_ID,
-		{ firestore = null, leaseMs = DEFAULT_LEASE_MS, now = Date.now } = {},
-	) {
+	constructor(uid, id = DEFAULT_THREAD_ID) {
 		if (typeof uid !== "string" || uid.length === 0) {
 			throw new TypeError("uid must be a non-empty string");
 		}
@@ -73,26 +67,14 @@ export class Thread {
 		this.outputBoard = null;
 		this.isRunning = false;
 		this.updatedAt = null;
-
-		this.#firestore = firestore;
-		this.#leaseMs = leaseMs;
-		this.#now = now;
 	}
 
 	get isLocked() {
 		return this.#lockOwner !== null;
 	}
 
-	async #getFirestore() {
-		if (!this.#firestore) {
-			const firebaseModule = await import("../../firebase.js");
-			this.#firestore = firebaseModule.fstore;
-		}
-		return this.#firestore;
-	}
-
-	#getRef(firestore) {
-		return firestore
+	#getRef() {
+		return fstore
 			.collection("users")
 			.doc(this.uid)
 			.collection("aacThreads")
@@ -100,8 +82,7 @@ export class Thread {
 	}
 
 	async get() {
-		const firestore = await this.#getFirestore();
-		const snap = await this.#getRef(firestore).get();
+		const snap = await this.#getRef().get();
 		if (!snap.exists) {
 			this.context = createDefaultContext();
 			this.sdkHistory = [];
@@ -114,28 +95,28 @@ export class Thread {
 
 		const data = snap.data() ?? {};
 		const lock = data.lock;
-		const nowTs = this.#now();
+		const sdkHistory = parseJsonField(data.historyJson, []);
+		const outputBoard = parseJsonField(data.outputBoardJson, null);
 
 		this.context = structuredClone(data.context ?? createDefaultContext());
-		this.sdkHistory = parseJsonField(data.historyJson, []);
+		this.sdkHistory = sdkHistory;
 		this.messages = Array.isArray(data.messages)
 			? structuredClone(data.messages)
 			: [];
-		this.outputBoard = parseJsonField(data.outputBoardJson, null);
+		this.outputBoard = outputBoard;
 		this.isRunning = Boolean(
-			lock && typeof lock.expiresAt === "number" && lock.expiresAt > nowTs,
+			lock && typeof lock.expiresAt === "number" && lock.expiresAt > Date.now(),
 		);
 		this.updatedAt = typeof data.updatedAt === "number" ? data.updatedAt : null;
 		return this;
 	}
 
 	async lock() {
-		const firestore = await this.#getFirestore();
-		const ref = this.#getRef(firestore);
+		const ref = this.#getRef();
 		const owner = randomUUID();
-		const acquiredAt = this.#now();
+		const acquiredAt = Date.now();
 
-		await firestore.runTransaction(async (tx) => {
+		await fstore.runTransaction(async (tx) => {
 			const snap = await tx.get(ref);
 			const lock = snap.data()?.lock;
 			if (
@@ -153,7 +134,7 @@ export class Thread {
 					lock: {
 						owner,
 						acquiredAt,
-						expiresAt: acquiredAt + this.#leaseMs,
+						expiresAt: acquiredAt + DEFAULT_LEASE_MS,
 					},
 				},
 				{ merge: true },
@@ -171,13 +152,12 @@ export class Thread {
 		}
 
 		const owner = this.#lockOwner;
-		const firestore = await this.#getFirestore();
-		const ref = this.#getRef(firestore);
+		const ref = this.#getRef();
 		const trimmedHistory = trimSdkHistory(this.sdkHistory);
-		const updatedAt = this.#now();
+		const updatedAt = Date.now();
 
 		// shortcut: UI messages live on the thread doc (1 MiB Firestore limit); move to a messages subcollection if threads grow beyond a few hundred turns.
-		await firestore.runTransaction(async (tx) => {
+		await fstore.runTransaction(async (tx) => {
 			const snap = await tx.get(ref);
 			if (snap.data()?.lock?.owner !== owner) {
 				this.#lockOwner = null;
@@ -190,7 +170,7 @@ export class Thread {
 					historyJson: JSON.stringify(trimmedHistory),
 					messages: this.messages,
 					outputBoardJson:
-						this.outputBoard === null ? null : JSON.stringify(this.outputBoard),
+						this.outputBoard == null ? null : JSON.stringify(this.outputBoard),
 					updatedAt,
 				},
 				{ merge: true },
@@ -207,10 +187,9 @@ export class Thread {
 		}
 
 		const owner = this.#lockOwner;
-		const firestore = await this.#getFirestore();
-		const ref = this.#getRef(firestore);
+		const ref = this.#getRef();
 
-		await firestore.runTransaction(async (tx) => {
+		await fstore.runTransaction(async (tx) => {
 			const snap = await tx.get(ref);
 			if (snap.data()?.lock?.owner === owner) {
 				tx.set(ref, { lock: null }, { merge: true });

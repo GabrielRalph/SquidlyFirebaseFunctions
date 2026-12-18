@@ -1,15 +1,11 @@
-import { run as runDefault } from "@openai/agents";
+import { run } from "@openai/agents";
+import searchModule from "../../Symbols/search.js";
 import { updateBoardContext } from "./agent/tools.js";
 import { BoardContextSchema } from "./schema/context.js";
 import {
 	convertOpenBoard,
 	DEFAULT_SYMBOL_SETS,
 } from "./utils/openboard-converter.js";
-
-async function defaultSearchSymbols(keyword, uid) {
-	const { textVectorSearch } = await import("../../Symbols/search.js");
-	return textVectorSearch(keyword, DEFAULT_SYMBOL_SETS, uid);
-}
 
 function hasBoardContextUpdate(newItems) {
 	return (
@@ -35,47 +31,29 @@ function parseValidatedContext(runContext) {
 }
 
 /**
- * Execute one AAC agent turn against a Thread instance.
- * Mutates `thread` in memory only after all tool, schema, and icon conversion checks succeed.
- *
  * @param {import("@openai/agents").Agent} agent
  * @param {string} newMessage
  * @param {import("./threads.js").Thread} thread
- * @param {{
- *   run?: typeof runDefault,
- *   convertBoard?: typeof convertOpenBoard,
- *   searchSymbols?: (keyword: string, uid: string) => Promise<Array<object>>,
- *   now?: () => number,
- * }} [options]
  * @returns {Promise<{ reply: string, outputBoard: object | null }>}
  */
-export async function runAgent(
-	agent,
-	newMessage,
-	thread,
-	{
-		run = runDefault,
-		convertBoard = convertOpenBoard,
-		searchSymbols,
-		now = Date.now,
-	} = {},
-) {
+export async function runAgent(agent, newMessage, thread) {
 	if (typeof newMessage !== "string" || newMessage.trim().length === 0) {
 		throw new TypeError("message must be a non-empty string");
 	}
 
 	const trimmedMessage = newMessage.trim();
-	const startedAt = now();
-	const userMessage = { role: "user", content: trimmedMessage };
+	const startedAt = Date.now();
 	const context = structuredClone(thread.context);
-	const updatedMessages = [...thread.sdkHistory, userMessage];
+	const updatedMessages = [
+		...thread.sdkHistory,
+		{ role: "user", content: trimmedMessage },
+	];
 
 	const result = await run(agent, updatedMessages, { context });
 	const reply = result.finalOutput?.trim();
 	if (!reply) {
 		throw new Error("No final output");
 	}
-
 	if (!hasBoardContextUpdate(result.newItems)) {
 		throw new Error("Context was not updated in this run");
 	}
@@ -86,12 +64,13 @@ export async function runAgent(
 	const outputBoard =
 		board === null
 			? null
-			: await convertBoard(board, {
-					searchSymbols: searchSymbols ?? defaultSearchSymbols,
+			: await convertOpenBoard(board, {
+					searchSymbols: (keyword, uid) =>
+						searchModule.textVectorSearch(keyword, DEFAULT_SYMBOL_SETS, uid),
 					uid: thread.uid,
 				});
 
-	const finishedAt = now();
+	const finishedAt = Date.now();
 	thread.context = updatedContext;
 	thread.sdkHistory = result.history;
 	thread.outputBoard = outputBoard;
