@@ -67,11 +67,7 @@ export async function convertOpenBoard(draft, { searchSymbols, uid } = {}) {
 		await Promise.all(
 			Array.from(uniqueQueries.entries(), async ([key, query]) => {
 				const results = await searchSymbols(query, uid);
-				const match = pickFirstValidSymbol(results);
-				if (!match) {
-					throw new Error(`No icon found for keyword: "${query}"`);
-				}
-				return [key, match];
+				return [key, pickFirstValidSymbol(results)];
 			}),
 		),
 	);
@@ -79,6 +75,12 @@ export async function convertOpenBoard(draft, { searchSymbols, uid } = {}) {
 	const images = [];
 	const imageIds = new Set();
 	const buttons = draft.buttons.map(({ image, ...button }, index) => {
+		const key = image.search_keyword.trim().toLowerCase();
+		const match = resolvedByKey.get(key);
+		if (!match) {
+			return { ...button, id: newID(), image_id: null };
+		}
+
 		const name = button.label?.trim() || `image-${index + 1}`;
 		let imageId = name;
 		let suffix = 2;
@@ -87,8 +89,6 @@ export async function convertOpenBoard(draft, { searchSymbols, uid } = {}) {
 		}
 		imageIds.add(imageId);
 
-		const key = image.search_keyword.trim().toLowerCase();
-		const match = resolvedByKey.get(key);
 		const imageEntry = {
 			id: imageId,
 			name,
