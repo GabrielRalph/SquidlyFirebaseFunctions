@@ -2,7 +2,7 @@ const { fstore, FieldValue } = require("../firebase");
 const { OBBoard, DataClass, OBLoadBoard, OBButton } = require("./openboard");
 const { BOARD_COLLECTION, Path, encodeBoard, uploadBoardToStorage, uploadBoardSetToStorage, OBFileMetadata } = require("./shared");
 const fflate = require("fflate");
-
+const MAX_ENTRY_SIZE = 20 * 1024 * 1024;
 
 class GraphGeneric {
     constructor(getChildren, getParents) {
@@ -129,18 +129,25 @@ class OBManifest extends DataClass {
  */
 function parseOBZ(dataBuffer) {
     // Unzip the data buffer using fflate
-    const unzipped = fflate.unzipSync(dataBuffer);
-     const nOBF = Object.keys(unzipped).filter(a => a.endsWith("obf")).length;
-    const nMani = Object.keys(unzipped).filter(a => a.endsWith("manifest.json")).length;
+    
+    const unzipped = fflate.unzipSync(dataBuffer, {
+        filter: (f) => f.size <= MAX_ENTRY_SIZE
+    });
 
     // Find the manifest file in the unzipped data
     const manifestFile = Object.keys(unzipped).find(key => key.endsWith("manifest.json"));
+
     if (!manifestFile) {
         throw new Error("Manifest file not found in OBZ.");
     }
     // Parse the manifest JSON
-    const manifestJSON = JSON.parse(fflate.strFromU8(unzipped[manifestFile]));
-    const manifest = OBManifest.make(manifestJSON);
+    let manifest;
+    try {
+        const manifestJSON = JSON.parse(fflate.strFromU8(unzipped[manifestFile]));
+        manifest = OBManifest.make(manifestJSON);
+    } catch(e) {
+        throw new Error("Failed to parse manifest.");
+    }
 
    
 
@@ -333,7 +340,6 @@ async function getDocByPath(path, owner) {
 
 
 function generateUploadDataFromOBZ(dataBuffer, pathRoot, owner) {
-
 
     pathRoot = Path.parse(pathRoot);
 
