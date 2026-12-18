@@ -12,7 +12,10 @@ const { default: searchModule } = await import("../../Symbols/search.js");
 const { updateBoardContext } = await import("./agent/tools.js");
 const { runAgent } = await import("./main-agent.js");
 const { Thread } = await import("./threads.js");
-const { DEFAULT_SYMBOL_SETS } = await import("./utils/openboard-converter.js");
+const {
+	convertOpenBoard,
+	DEFAULT_SYMBOL_SETS,
+} = await import("./utils/openboard-converter.js");
 
 function makeToolUpdatedItem() {
 	return {
@@ -255,5 +258,60 @@ describe("runAgent", () => {
 		]);
 		assert.equal(thread.outputBoard, null);
 		assert.equal(thread.updatedAt, 100);
+	});
+});
+
+describe("convertOpenBoard", () => {
+	it("resolves icon metadata, deduplicates normalized keywords, and suffixes duplicate button image IDs", async () => {
+		assert.deepEqual(DEFAULT_SYMBOL_SETS, [
+			"ARASAAC",
+			"MULBERRY",
+			"JELLOW",
+			"PUBLIC",
+			"PRIVATE",
+		]);
+
+		const calls = [];
+		const searchSymbols = async (keyword, uid) => {
+			calls.push({ keyword, uid });
+			return [
+				{ url: "   " },
+				{
+					url: "https://storage.example/water.svg",
+					width: 512,
+					height: 512,
+					format: "svg",
+					licence: { type: "cc-by" },
+				},
+			];
+		};
+
+		const board = await convertOpenBoard(
+			{
+				name: "Drinks",
+				description_html: null,
+				locale: "en",
+				grid: { rows: 1, columns: 2 },
+				buttons: [
+					{ label: "Water", image: { search_keyword: "Glass of water" } },
+					{ label: "Water", image: { search_keyword: "  glass of water  " } },
+				],
+			},
+			{ searchSymbols, uid: "user-7" },
+		);
+
+		assert.deepEqual(calls, [{ keyword: "Glass of water", uid: "user-7" }]);
+		assert.notEqual(board.buttons[0].image_id, board.buttons[1].image_id);
+		assert.equal(board.images[0].content_type, "image/svg+xml");
+		assert.deepEqual(board.images[0].license, { type: "cc-by" });
+	});
+
+	it("rejects when searchSymbols is missing or returns no valid icon URL", async () => {
+		const draft = makeDraftBoard({ rows: 1, columns: 2 });
+		await assert.rejects(
+			() => convertOpenBoard(draft, { searchSymbols: async () => [], uid: "u1" }),
+			/No icon found/i,
+		);
+		await assert.rejects(() => convertOpenBoard(draft, { uid: "u1" }), TypeError);
 	});
 });

@@ -12,8 +12,8 @@ const { default: firebaseModule } = await import("../../firebase.js");
 const { validateData } = await import("../../Shared/shared.js");
 const { default: searchModule } = await import("../../Symbols/search.js");
 const { updateBoardContext } = await import("./agent/tools.js");
-const index2Exports = await import("./index2.js");
-const { VALIDATORS, onInvokeAgent } = index2Exports;
+const indexExports = await import("./index.js");
+const { VALIDATORS, onInvokeAgent } = indexExports;
 const { DEFAULT_LEASE_MS, Thread } = await import("./threads.js");
 
 function attachFakeFirestore(t) {
@@ -103,9 +103,9 @@ function makeDraftBoard() {
 	};
 }
 
-describe("index2 exports and VALIDATORS", () => {
+describe("index exports and VALIDATORS", () => {
 	it("exports only VALIDATORS and onInvokeAgent (no factory wrappers or onGetThread)", () => {
-		assert.deepEqual(Object.keys(index2Exports).sort(), [
+		assert.deepEqual(Object.keys(indexExports).sort(), [
 			"VALIDATORS",
 			"onInvokeAgent",
 		]);

@@ -24,7 +24,7 @@ async function callFn(name, data, idToken) {
     body: JSON.stringify({ data }),
   });
   const json = await res.json();
-  if (!res.ok || json.error) {
+  if (!res.ok || json.error || json.result?.errors?.length) {
     throw new Error(`${name} failed (${res.status}): ${JSON.stringify(json)}`);
   }
   return json.result;
@@ -42,10 +42,6 @@ async function main() {
   const turn2 = await callFn("AACAgent-onInvokeAgent", { message: "2 rows by 3 columns" }, idToken);
   console.log("\nTurn 2 reply:", turn2.reply);
   console.log("Turn 2 board buttons:", turn2.outputBoard?.buttons?.length);
-
-  // Verify persisted thread state
-  const thread = await callFn("AACAgent-onGetThread", {}, idToken);
-  console.log("\nThread messages:", thread.messages.length, "isRunning:", thread.isRunning);
 }
 
 main().catch((err) => {
