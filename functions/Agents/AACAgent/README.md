@@ -9,7 +9,7 @@ firebase emulators:start --project demo-squidly-2fe27 --only auth,firestore,func
 To run the test case, execute the following commands:
 
 ```bash
-node --test functions/Agents/AACAgent/main.test.js
+node --test functions/Agents/AACAgent/*.test.js
 ```
 
 ```bash
