@@ -141,6 +141,7 @@ export function createInvokeAgent({
 		const uid = requireAuthUid(req.auth);
 		const { message, threadId: rawThreadId } = req.data ?? {};
 		const threadId = resolveThreadId(rawThreadId);
+		
 		const userMessage = parseUserMessage(message);
 		const threadRef = getThreadRef(firestore, uid, threadId);
 
