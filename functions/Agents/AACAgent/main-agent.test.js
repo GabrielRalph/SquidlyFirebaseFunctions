@@ -224,7 +224,9 @@ describe("runAgent", () => {
 		thread.messages = [{ role: "user", content: "earlier", createdAt: 100 }];
 		thread.updatedAt = 100;
 
-		t.mock.method(searchModule, "textVectorSearch", async () => []);
+		t.mock.method(searchModule, "textVectorSearch", async () => {
+			throw new Error("symbol search failed");
+		});
 		t.mock.method(Runner.prototype, "run", async (_a, _i, { context }) => {
 			context.requirements = {
 				topic: "mutated-in-flight",
@@ -245,7 +247,7 @@ describe("runAgent", () => {
 
 		await assert.rejects(
 			() => runAgent("1x2 board", thread),
-			/No icon found for keyword/,
+			/symbol search failed/,
 		);
 
 		assert.deepEqual(thread.context, {
@@ -306,12 +308,70 @@ describe("convertOpenBoard", () => {
 		assert.deepEqual(board.images[0].license, { type: "cc-by" });
 	});
 
-	it("rejects when searchSymbols is missing or returns no valid icon URL", async () => {
+	it("leaves image_id null when no valid icon URL is found and still rejects missing searchSymbols", async () => {
 		const draft = makeDraftBoard({ rows: 1, columns: 2 });
-		await assert.rejects(
-			() => convertOpenBoard(draft, { searchSymbols: async () => [], uid: "u1" }),
-			/No icon found/i,
+		const board = await convertOpenBoard(draft, {
+			searchSymbols: async () => [],
+			uid: "u1",
+		});
+		assert.deepEqual(board.images, []);
+		assert.deepEqual(
+			board.buttons.map((b) => b.image_id),
+			[null, null],
 		);
 		await assert.rejects(() => convertOpenBoard(draft, { uid: "u1" }), TypeError);
+	});
+});
+
+describe("updateBoardContext", () => {
+	it("returns a retryable error when buttons exceed grid capacity without mutating context", async () => {
+		const runContext = {
+			context: {
+				requirements: { topic: "food", rows: null, columns: null },
+				board: null,
+			},
+		};
+		const oversized = {
+			requirements: { topic: "food", rows: 1, columns: 1 },
+			board: makeDraftBoard({ rows: 1, columns: 1 }),
+		};
+
+		const errOutput = await updateBoardContext.invoke(
+			runContext,
+			JSON.stringify(oversized),
+		);
+		assert.equal(typeof errOutput, "string");
+		assert.match(errOutput, /exceeding the 1x1 grid capacity of 1 cells/);
+		assert.equal(runContext.context.board, null);
+
+		const fixed = {
+			requirements: { topic: "food", rows: 1, columns: 2 },
+			board: makeDraftBoard({ rows: 1, columns: 2 }),
+		};
+		const okOutput = await updateBoardContext.invoke(
+			runContext,
+			JSON.stringify(fixed),
+		);
+		assert.deepEqual(okOutput, fixed.requirements);
+		assert.equal(runContext.context.board?.buttons.length, 2);
+	});
+
+	it("does not count a rejected update_board_context call as a context update in runAgent", async (t) => {
+		const thread = new Thread("u1", "default");
+		t.mock.method(Runner.prototype, "run", async (_a, _i, { context }) => ({
+			finalOutput: "Sorry, could not update",
+			newItems: [
+				{
+					...makeToolUpdatedItem(),
+					output: "Invalid update_board_context input: too many buttons",
+				},
+			],
+			runContext: { context },
+			history: [],
+		}));
+
+		await assert.rejects(() => runAgent("hello", thread), {
+			message: "Context was not updated in this run",
+		});
 	});
 });

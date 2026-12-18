@@ -16,7 +16,8 @@ function hasBoardContextUpdate(newItems) {
 				item?.type === "tool_call_output_item" &&
 				item?.executionStatus === "executed" &&
 				item?.rawItem?.type === "function_call_result" &&
-				item?.rawItem?.name === updateBoardContext.name,
+				item?.rawItem?.name === updateBoardContext.name &&
+				typeof item?.output !== "string",
 		)
 	);
 }
