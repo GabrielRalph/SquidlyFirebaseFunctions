@@ -276,7 +276,7 @@ async function uploadBoardSetToStorage(metadata, boards) {
     await Promise.all(directories.map(async ([key, meta]) => {
        const dirPath = meta.path;
        let oldDoc = await boardCol.where("path", "==", dirPath).where("owner", "==", meta.owner).get();
-       if (!oldDoc.empty) {
+       if (!oldDoc.empty && oldDoc.docs[0].data().deletedAt === false) {
            console.log(`Directory already exists in Firestore: ${dirPath}`);
        } else {
             console.log(`Creating directory in Firestore: ${dirPath}`);
@@ -332,7 +332,6 @@ async function deleteBoardPermanently(boardID) {
         console.error(`Failed to delete board ${boardID} from Drafts in Firestore: ${e.message}`);
     }
 }
-
 
 async function copyBoardSet(boardID) {
     const boardsRef = fstore.collection(BOARD_COLLECTION);

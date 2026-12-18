@@ -147,14 +147,14 @@
         "connections": {
           ".read": true,
           "host": {
-            ".write": "auth != null && root.child('sessions-v3/'+ $sid).exists() && ( root.child('sessions-v3/' + $sid + '/hostUID').val() == auth.uid || ( root.child('sessions-v3/' + $sid + '/anonymousHostUID').val() == auth.uid && root.child('sessions-v3/' + $sid + '/anonymous').val() == true ) )",
             "$key": {
+              ".write": "auth != null && root.child('sessions-v3/'+ $sid).exists() && ( root.child('sessions-v3/' + $sid + '/hostUID').val() == auth.uid || ( root.child('sessions-v3/' + $sid + '/anonymousHostUID').val() == auth.uid && root.child('sessions-v3/' + $sid + '/anonymous').val() == true ) )",
               ".validate": "(!newData.exists()) || (newData.val() == true)"
             }
           },
           "$uid": {
-            ".write": "(auth != null && root.child('sessions-v3/'+ $sid +'/participants/'+auth.uid).exists()) && auth.uid == $uid",
             "$key": {
+              ".write": "(auth != null && root.child('sessions-v3/'+ $sid +'/participants/'+auth.uid).exists()) && auth.uid == $uid",
               ".validate": "(!newData.exists()) || (newData.val() == true)"
             }
           }

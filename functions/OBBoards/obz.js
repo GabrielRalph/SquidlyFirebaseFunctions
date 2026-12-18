@@ -1,6 +1,6 @@
 const { fstore, FieldValue } = require("../firebase");
 const { OBBoard, DataClass, OBLoadBoard, OBButton } = require("./openboard");
-const { BOARD_COLLECTION, Path, encodeBoard, uploadBoardToStorage } = require("./shared");
+const { BOARD_COLLECTION, Path, encodeBoard, uploadBoardToStorage, uploadBoardSetToStorage, OBFileMetadata } = require("./shared");
 const fflate = require("fflate");
 
 
@@ -54,7 +54,7 @@ class OBManifestPaths extends DataClass {
 
 class OBManifest extends DataClass {
     /** 
-     * The ID of the root board to load when the manifest is loaded,
+     * The ID or path of the root board to load when the manifest is loaded,
      * which should correspond to a board ID 
      * or board path in the manifest paths.
      * @type {string} */
@@ -77,6 +77,48 @@ class OBManifest extends DataClass {
      * @type {string} */
     format = "open-board-set-0.1";
 
+
+    get rootID() {
+        return this.root in this.paths.boards ? this.root : this.path2boardID[this.root];
+    }
+
+
+    validate() {
+        const path2boardID = {};
+        for (const id in this.paths.boards) {
+            const path = this.paths.boards[id];
+            if (path in path2boardID) {
+                console.warn("Duplicate path", path);
+            } else {
+                path2boardID[path] = id;
+            }
+        }
+        this.path2boardID = path2boardID;
+    }
+
+    normaliseLoadBoardID(boards) {
+        const path2boardID = this.path2boardID || {};
+        // Make sure all load_board objects have corresponding board IDs
+        for (let boardID in boards) {
+            const board = boards[boardID];
+            for (let button of board.buttons) {
+                if (button.load_board) {
+                    const loadBoardID = button.load_board.id;
+                    if (!(loadBoardID in boards)) {
+                        const loadBoardPath = button.load_board.path;
+                        if (loadBoardPath in path2boardID) {
+                            const correspondingBoardID = path2boardID[loadBoardPath];
+                            // You can now use correspondingBoardID as needed
+                            button.load_board.id = correspondingBoardID;
+                        } else {
+                            console.warn(`Board ${boardID} Button ${button.id} does not have a corresponding board ID or path.`);
+                        }
+                    } 
+                }
+            }
+        }
+    }
+
 }   
 
 /**
@@ -85,12 +127,11 @@ class OBManifest extends DataClass {
  * @property {Object.<string, OBBoard>} boards - A mapping of board IDs to their corresponding OBBoard objects loaded from the OBZ.
  * @returns {{manifest: OBManifest, boards: Object.<string, OBBoard>}} An object containing the manifest and boards loaded from the OBZ.
  */
-function loadOBZ(dataBuffer) {
+function parseOBZ(dataBuffer) {
     // Unzip the data buffer using fflate
     const unzipped = fflate.unzipSync(dataBuffer);
      const nOBF = Object.keys(unzipped).filter(a => a.endsWith("obf")).length;
     const nMani = Object.keys(unzipped).filter(a => a.endsWith("manifest.json")).length;
-    console.log(`Zip file contains ${Object.keys(unzipped).length} files, including ${nOBF} board files and ${nMani} manifests.`);
 
     // Find the manifest file in the unzipped data
     const manifestFile = Object.keys(unzipped).find(key => key.endsWith("manifest.json"));
@@ -155,19 +196,12 @@ function assignNewIDs(oldBoards) {
             if (button.load_board) {
                 const oldLinkedID = button.load_board.id;
                 if (oldLinkedID in oldID2NewID) {
-                    return OBButton.make({
-                        ...buttonJSON,
-                        load_board: {
-                            id: oldID2NewID[oldLinkedID]
-                        },
-                    });
+                    buttonJSON.load_board = {id: oldID2NewID[oldLinkedID]};
                 } else {
                     console.warn(`Warning: Board ${newID} has a button that references a non-existent board ID ${oldLinkedID}.`);
                     buttonJSON.load_board = null;
-                    return OBButton.make(buttonJSON);
                 }
             }
-
             return OBButton.make(buttonJSON);
         });
         
@@ -178,14 +212,12 @@ function assignNewIDs(oldBoards) {
 }
 
 
-
 /**
  * @param {Object<string, OBBoard>} boards
  * @returns {[Object<string, string[]>, Set<string>]}
  */
 function getPaths(boards, specifiedRootBoards = []) {
     const nB = Object.keys(boards).length;
-    console.log("Finding paths for", nB, "boards.");
     specifiedRootBoards = Array.isArray(specifiedRootBoards) ? specifiedRootBoards : [];
 
     let getLinkedBoards = id => (boards[id]?.linkedBoards ?? []).map(b => b.id)
@@ -217,7 +249,6 @@ function getPaths(boards, specifiedRootBoards = []) {
         ...specifiedRootBoards, // Root by explicit specification
         ...allBoardIDs.filter(id => !boardsThatLeadTo[id])  // Root by lack of incoming links
     ])];
-    console.log("Identified", rootBoards.length, "root boards out of", nB, "total boards.");
 
     // Build a graph representation of the topics for easier traversal
     const G = new GraphGeneric(
@@ -262,9 +293,7 @@ function getPaths(boards, specifiedRootBoards = []) {
             // console.log("Multiple path groups found for boardID:", boardID);
             let sizes = pGroups.map(pGroup => Object.keys(pGroup).length);
             let biggestGroup = pGroups[sizes.indexOf(Math.max(...sizes))];
-            // for (const pGroup of pGroups) {
-            //     // console.log("\t", pGroup === biggestGroup ? "+" : "-", pGroup[boardID]);
-            // }
+           
             finalTopicPaths[boardID] = biggestGroup[boardID];
         } else if (pGroups.length === 1) {
             finalTopicPaths[boardID] = pGroups[0][boardID];
@@ -294,18 +323,136 @@ function boardPathToButtonPath(path, boards) {
     return new Path(newPath);
 }
 
+
 async function getDocByPath(path, owner) {
     const boardCol = fstore.collection(BOARD_COLLECTION)
     const results = await boardCol.where("path", "==", path).where("owner", "==", owner).get();
     return results;
 }
 
+
+
+function generateUploadDataFromOBZ(dataBuffer, pathRoot, owner) {
+
+
+    pathRoot = Path.parse(pathRoot);
+
+    const setData = parseOBZ(dataBuffer);
+
+    setData.manifest.normaliseLoadBoardID(setData.boards)
+    
+   
+    const oldRoot = setData.manifest.rootID;
+    const [newBoards, old2new] = assignNewIDs(setData.boards);
+    const newRoot = old2new[oldRoot];
+    const [paths, roots] = getPaths(newBoards, [newRoot]);
+
+    
+    let getButtonLabelThatLinks = (id1, id2) => {
+        const dest = newBoards[id2];
+        let name = crypto.randomUUID();
+        if (dest.name && dest.name.length > 0 && dest.name != "empty board") {
+            name = dest.name;
+        } else {
+            const board = newBoards[id1];
+            const button = board.buttons.find(button => button.load_board?.id === id2);
+            if (button) {
+                name = button.label || button.id;
+            }
+        }
+        return name;
+    }
+
+    const metadata = {}
+    const boards = {}
+    const pathBoardList = [];
+    const oneRoot = roots.size === 1;
+    const pagePaths = {}
+    for (let boardID in paths) {
+        const pagePathParts = []
+        const path = paths[boardID];
+
+        if (!oneRoot) {
+            const root = newBoards[path[0]];
+            const rootName = root.name || root.id
+            pagePathParts.push(rootName);
+        }
+
+        for (let i = 1; i < path.length; i++) {
+            const label = getButtonLabelThatLinks(path[i - 1], path[i]);
+            pagePathParts.push(label);
+        }
+
+        let pagePath = pathRoot.join(new Path(pagePathParts)).toString();
+        let prefix = "";
+        let count = 1;
+        while ((pagePath + prefix) in pagePaths) prefix = count++;
+        pagePath += prefix;
+        pagePaths[pagePath] = true;
+
+        pathBoardList.push([boardID, pagePath]);
+        metadata[boardID] = OBFileMetadata.make({
+            path: pagePath,
+            owner,
+            isDirectory: false,
+        });
+        boards[boardID] = newBoards[boardID];
+    }
+
+    // Create directories for path parts
+    for (let i = 1; i <= (pathRoot.length - (oneRoot ? 1 : 0)); i++) {
+        let dirPath = pathRoot.slice(0, i);
+        const id = getNewBoardID()
+        metadata[id] = OBFileMetadata.make({
+            path: dirPath.toString(),
+            owner,
+            isDirectory: true,
+        });
+    }
+
+    return { metadata, boards, roots};
+}
+
+
+async function uploadOBZ(dataBuffer, pathRoot, owner, debug = false) {
+    if (debug) {
+        console.log("Debug mode on");
+    }
+    const { metadata, boards, roots } = generateUploadDataFromOBZ(dataBuffer, pathRoot, owner);
+
+    // Check for duplicate paths
+    await Promise.all(Object.entries(metadata).map(async ([id, {path, isDirectory}]) => {
+        const doc = await getDocByPath(path, owner);
+        console.log(doc.docs.length, path)
+        if (doc.docs.length) {
+            let meta = doc.docs[0].data();
+            if (!meta.deletedAt) {
+                if (isDirectory) {
+                    delete metadata[id]
+                    if (debug) console.log(`DELETED: ${id}: ${path}(dir)`);
+                } else {
+                    throw new Error(`Duplicate file path: ${path}`);
+                }
+            }
+        }
+    }))
+
+    if (debug) {
+        console.log(Object.entries(metadata).map(([id, m]) => `${m.isDirectory ? "D - " : "B - "}${roots.has(id) ? `[${id}]` : ` ${id} `}: ${m.path}`).join("\n"));
+    } else {
+        await uploadBoardSetToStorage(metadata, boards);
+    }
+}
+
+
 module.exports = {
-    loadOBZ,
+    parseOBZ,
     getPaths,
     assignNewIDs,
     GraphGeneric,
     boardPathToButtonPath,
     getNewBoardID,
     getDocByPath,
+
+    uploadOBZ,
 }
