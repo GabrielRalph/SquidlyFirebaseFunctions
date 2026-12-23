@@ -6,7 +6,7 @@ const icons = require("../data/icons.json")
 const { fstore } = require("../../functions/firebase");
 const { BOARD_COLLECTION, Path, OBFileMetadata, uploadBoardSetToStorage, uploadBoardToStorage, encodeBoard } = require("../../functions/OBBoards/shared");
 const { OBImage, OBButton, OBBoard } = require("../../functions/OBBoards/openboard");
-const { getPaths, boardPathToButtonPath } = require("../../functions/OBBoards/obz");
+const { getPaths, boardPathToButtonPath } = require("../../functions/OBBoards/board-set");
 
 const iconsByName = {}
 for (const [ID, icon] of Object.entries(icons)) {

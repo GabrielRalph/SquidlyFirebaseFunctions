@@ -47,7 +47,9 @@ export const onInvokeAgent = onCall(
 	{ 
 		region: "australia-southeast1", 
 		timeoutSeconds: 180,
-		secrets: [OpenAIKey]
+		secrets: [OpenAIKey],
+        memory: "512MiB"
+	
 	},
 	async (req) => {
 		const errors = [];

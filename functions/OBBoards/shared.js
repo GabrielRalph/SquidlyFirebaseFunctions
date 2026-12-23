@@ -6,15 +6,10 @@ const fflate = require("fflate");
 const BOARD_COLLECTION = "boards";
 const DRAFT_COLLECTION = "draft-boards";
 
+// Sync on purpose: fflate's async gzip spawns a worker thread per call (~10MB each),
+// so encoding a few hundred boards concurrently exhausts function memory.
 async function encodeBoard(boardJSON) {
-    const input = fflate.strToU8(JSON.stringify(boardJSON));
-    const compressed = await new Promise((resolve, reject) => {
-        fflate.gzip(input, {}, (err, data) => {
-            if (err) return reject(err);
-            else resolve(data);
-        });
-    });
-    return compressed;
+    return fflate.gzipSync(fflate.strToU8(JSON.stringify(boardJSON)));
 }
 
 async function isSquidlyAdmin(uid) {
@@ -292,25 +287,30 @@ async function uploadBoardSetToStorage(metadata, boards) {
         meta.updatedAt = FieldValue.serverTimestamp();
         const path = meta.path;
         if (board) {
+            let step = "encode";
             try {
                 const encoded = await encodeBoard(board);
-                try {
-                    await uploadBoardToStorage(boardID, encoded);
-                    try {
-                        await boardCol.doc(boardID).set(meta, {merge: true});
-                        console.log(`Successfully uploaded board ${path} to storage and updated metadata.`);
-                    } catch (e) {
-                        console.error(`Failed to update metadata for board ${path}: ${e.message}`);
-                    }
-                } catch (e) {
-                    console.error(`Failed to upload board ${path}: ${e.message}`);
-                }
+                step = "upload";
+                await uploadBoardToStorage(boardID, encoded);
+                step = "update metadata for";
+                await boardCol.doc(boardID).set(meta, {merge: true});
+                console.log(`Successfully uploaded board ${path} to storage and updated metadata.`);
             } catch (e) {
-                console.error(`Failed to encode board ${path}: ${e.message}`);
+                console.error(`Failed to ${step} board ${path}: ${e.message}`);
+                throw e;
             }
         }
     })
-    return Promise.all(uploadPromises);
+
+    // Let every upload settle before reporting, so one failure doesn't hide the others.
+    const results = await Promise.allSettled(uploadPromises);
+    const failures = results.filter(r => r.status === "rejected");
+    if (failures.length > 0) {
+        throw new AggregateError(
+            failures.map(f => f.reason),
+            `${failures.length} of ${results.length} boards failed to upload.`,
+        );
+    }
 }
 
 async function deleteBoardPermanently(boardID) {

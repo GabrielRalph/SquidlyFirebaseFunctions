@@ -1,5 +1,5 @@
 const { fstore, FieldValue } = require("../../functions/firebase");
-const { GraphGeneric } = require("../../functions/OBBoards/obz");
+const { GraphGeneric } = require("../../functions/OBBoards/board-set");
 const { OBBoard, OBButton, OBImage } = require("../../functions/OBBoards/openboard");
 const { BOARD_COLLECTION, OBFileMetadata, Path, uploadBoardSetToStorage } = require("../../functions/OBBoards/shared");
 const newTOPICS = require("../data/gtopics-new.json");

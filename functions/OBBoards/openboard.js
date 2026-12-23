@@ -612,8 +612,12 @@ class OBGrid extends DataClass {
                     newArr[i] = arr[i];
                 }
             } else if (arr && typeof arr === "object") {
-                for (let key in arr) {
-                    newArr[key] = arr[key];
+                // Copy only in-range indices; other keys (e.g. "length") would resize newArr.
+                for (const key of Object.keys(arr)) {
+                    const i = Number(key);
+                    if (Number.isInteger(i) && i >= 0 && i < length) {
+                        newArr[i] = arr[key];
+                    }
                 }
             }
 

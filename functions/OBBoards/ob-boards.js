@@ -1,4 +1,4 @@
-const { fstore, FieldValue, FileStatus } = require("../firebase.js");
+const { fstore, FieldValue, FileStatus, sb } = require("../firebase.js");
 const { onCall } = require("firebase-functions/https");
 const { validateData, isNonNullObject } = require("../Shared/shared.js");
 const { 
@@ -6,7 +6,10 @@ const {
     isAuthenticated, 
     parseBoardObject, isOwner, uploadBoardToStorage 
 } = require("./shared.js");
-
+const { BoardSetError } = require("./board-set.js");
+const { UPLOAD_TYPES, isUploadType, uploadBoardFile } = require("./upload.js");
+const { debug, error: logError } = require("firebase-functions/logger");
+const UPLOAD_NAME = /^[0-9a-f-]{36}\.([a-z]+)$/;
 
 const UPDATE_BOARD_VALIDATORS = [
     isAuthenticated,
@@ -80,7 +83,17 @@ const UPDATE_BOARD_VALIDATORS = [
     }
 ]
 
-
+const UPLOAD_VALIDATOR = [
+    isAuthenticated,
+    ({data}) => { if (!isNonNullObject(data)) {return "No data provided."; } },
+    ({data}) => { if (!isUploadType(data.type)) return "Unsupported file type."; },
+    ({data}) => { if (!data?.pathRoot) {return "No path root."; } },
+    ({data}) => { if (typeof data.pathRoot !== "string" || data.pathRoot.trim().length === 0) return "Invalid path."; },
+    ({data}) => {
+        const match = typeof data.fileName === "string" ? UPLOAD_NAME.exec(data.fileName) : null;
+        if (!match || match[1] !== UPLOAD_TYPES[data.type].extension) return "Invalid upload.";
+    },
+]
 
 module.exports = {
     steps: UPDATE_BOARD_VALIDATORS,
@@ -95,4 +108,36 @@ module.exports = {
         }
         return result;
     }),
+
+    upload: onCall({ 
+        region: "australia-southeast1", 
+        memory: "2GiB",
+        timeoutSeconds: 300
+    }, async (req) => {
+        let errors = [];
+        let rootID = null;
+        if (await validateData(req, UPLOAD_VALIDATOR, errors)) {
+            const file = sb.file(`obz-uploads/${req.auth.uid}/${req.data.fileName}`);
+            try {
+                const [exists] = await file.exists();
+                if (!exists) {
+                    errors.push("No uploaded file found.");
+                } else {
+                    const [buf] = await file.download();
+                    rootID = await uploadBoardFile(req.data.type, buf, req.data.pathRoot, req.auth.uid);
+                }
+            } catch (e) {
+                if (e instanceof BoardSetError) {
+                    errors.push(e.message);
+                } else {
+                    logError(`${req.data.type} upload error`, e);
+                    errors.push("Upload failed.");
+                }
+            } finally {
+                await file.delete().catch(() => {});
+            }
+        }
+
+        return { errors, rootID };
+    })
 }
