@@ -1,0 +1,155 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid.size() > 0;
+    }
+
+
+    function isOwner(board) {
+      return isSignedIn() && board.owner == request.auth.uid;
+    }
+
+    function isAdminForSquidlyBoard(board) {
+      return isSignedIn()
+        && exists(
+      /databases/$(database)/documents/squidly-board-admins/$(request.auth.uid)
+      ) && board.owner == 'squidly';
+    }
+
+    function canManage(board) {
+      return isOwner(board) || isAdminForSquidlyBoard(board);
+    }
+
+
+    match /icons/{iconID} {
+      allow read, list: if isSignedIn() && 
+      (resource.data.public == true ||
+      resource.data.uid == request.auth.uid);
+    }
+
+
+    match /symbols/{symbolID} {
+      allow read: if isSignedIn() && 
+      (resource.data.public == true ||
+      resource.data.owner == request.auth.uid);
+    }
+
+
+    match /draft-boards/{boardID} {
+      function allowRead() {
+        let boardPath = /databases/$(database)/documents/boards/$(boardID);
+        return resource == null || (exists(boardPath) && canManage(get(boardPath).data));
+      }
+
+      function validWrite(oldVersion, newData) {
+        let keys = ["board",  "version", "timestamp"];
+        return newData.keys().hasAll(keys)  
+          && newData.keys().hasOnly(keys)
+          && newData.board is string
+          && newData.board.size() < 300000
+          && newData.version is number
+          && newData.version == oldVersion + 1
+          && newData.timestamp is timestamp
+          && request.time == newData.timestamp
+
+      }
+
+      function allowWrite() {
+        let oldVersion = resource == null ? 0 : resource.data.version;
+        return allowRead() && validWrite(oldVersion, request.resource.data)
+      }
+
+      allow read: if allowRead()
+
+      allow write: if allowWrite()
+    }
+
+
+    match /boards/{boardID} {
+      function isPublic(board, includeEffective) {
+        return board.public == true 
+          || (includeEffective && board.effectivePublic == true);
+      }
+
+      function hasValidValues(data, isUpdate) {
+        return data.owner is string
+          && data.path is string 
+          && data.path.size() > 0
+          && data.isDirectory 			is bool
+          && data.createdAt 				is timestamp
+          && data.public 						is bool
+          && data.effectivePublic		is bool
+          && data.favourite					is bool
+          && (!("thumbnail" in data) || (data.thumbnail is bool || (data.thumbnail is string && data.thumbnail.size() < 200)))
+          && (data.deletedAt == false || (isUpdate && data.deletedAt is timestamp))
+      }
+
+      // Strict whitelist: only these fields can be changed by update.
+      function hasValidUpdateFields() {
+        return request.resource.data
+        .diff(resource.data)
+        .affectedKeys()
+        .hasOnly([
+        "path", 
+        "public", 
+        "effectivePublic", 
+        "favourite", 
+        "deletedAt",
+        "isDirectory",
+        "thumbnail"
+        ]);
+      }
+
+      function hasValidCreateFields() {
+        let requiredKeys = [
+        "path", 
+        "deletedAt", 
+        "createdAt", 
+        "updatedAt",
+        "isDirectory", 
+        "effectivePublic", 
+        "public", 
+        "favourite", 
+        "owner"
+        ];
+
+        return request.resource.data.keys().hasAll(requiredKeys)
+          && request.resource.data.keys().hasOnly(requiredKeys)
+      }
+
+      // Prevent privilege/path tampering.
+      function protectedFieldsUnchanged() {
+        return request.resource.data.owner == resource.data.owner
+          && request.resource.data.isDirectory == resource.data.isDirectory;
+      }
+
+
+      function canUpdate() {
+        return hasValidUpdateFields() 
+          && hasValidValues(request.resource.data, true)
+          && protectedFieldsUnchanged()
+          && canManage(resource.data);
+      }
+
+      function canCreate() {
+        return hasValidCreateFields() 
+          && hasValidValues(request.resource.data, false)
+          && canManage(request.resource.data);
+      }
+
+      allow create: if canCreate()
+      allow update: if resource != null ? canUpdate() : canCreate();
+
+
+      // Keep your existing read logic as needed.
+      allow get: if resource == null || isPublic(resource.data, true) || canManage(resource.data);
+      allow list: if isPublic(resource.data, false) || canManage(resource.data);
+    }
+  }
+}
